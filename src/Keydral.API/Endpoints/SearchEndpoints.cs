@@ -94,16 +94,17 @@ public static class SearchEndpoints
         string userId,
         IRbacPolicyEngine policyEngine)
     {
-        var secretList = secrets.ToList();
-        var readChecks = await Task.WhenAll(secretList.Select(async secret => new
+        // Policy checks must run sequentially: the policy engine queries the scoped
+        // DbContext, which does not support concurrent operations.
+        var allowedSecrets = new List<Secret>();
+        foreach (var secret in secrets)
         {
-            Secret = secret,
-            CanRead = await policyEngine.CanPerformAsync(userId, $"/secrets/{secret.Name}", "secrets:read")
-        }));
+            if (await policyEngine.CanPerformAsync(userId, $"/secrets/{secret.Name}", "secrets:read"))
+            {
+                allowedSecrets.Add(secret);
+            }
+        }
 
-        return readChecks
-            .Where(result => result.CanRead)
-            .Select(result => result.Secret)
-            .ToList();
+        return allowedSecrets;
     }
 }

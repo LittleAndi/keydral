@@ -34,4 +34,8 @@
     <ProjectReference Include="..\Keydral.Storage\Keydral.Storage.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Keydral.API.Tests" />
+  </ItemGroup>
+
 </Project>

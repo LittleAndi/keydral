@@ -69,7 +69,7 @@ public static class SecretEndpoints
     /// <summary>
     /// List all secrets (without values).
     /// </summary>
-    private static async Task<Ok<PaginatedResponse<SecretListItemResponse>>> ListSecrets(
+    private static async Task<Results<Ok<PaginatedResponse<SecretListItemResponse>>, UnauthorizedHttpResult>> ListSecrets(
         HttpContext context,
         ISecretRepository secretRepository,
         IRbacPolicyEngine policyEngine,
@@ -79,7 +79,7 @@ public static class SecretEndpoints
     {
         var userContext = context.GetUserContext();
         if (userContext == null)
-            return TypedResults.Ok(new PaginatedResponse<SecretListItemResponse> { Items = new() });
+            return TypedResults.Unauthorized();
 
         try
         {
@@ -103,7 +103,7 @@ public static class SecretEndpoints
     /// <summary>
     /// Search secrets with full-text and advanced filters.
     /// </summary>
-    private static async Task<Ok<PaginatedResponse<SecretListItemResponse>>> SearchSecrets(
+    private static async Task<Results<Ok<PaginatedResponse<SecretListItemResponse>>, UnauthorizedHttpResult>> SearchSecrets(
         HttpContext context,
         ISecretRepository secretRepository,
         IRbacPolicyEngine policyEngine,
@@ -121,7 +121,7 @@ public static class SecretEndpoints
         var userContext = context.GetUserContext();
         if (userContext == null)
         {
-            return TypedResults.Ok(new PaginatedResponse<SecretListItemResponse> { Items = new() });
+            return TypedResults.Unauthorized();
         }
 
         try
