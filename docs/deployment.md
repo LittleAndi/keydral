@@ -174,6 +174,16 @@ postgresql:
   enabled: false # Use managed database (e.g., AWS RDS)
 ```
 
+**Client addresses behind the ingress:** the API sees the ingress controller as the sender of every request. List the controller's own addresses as trusted proxies, or all clients share one per-IP rate limit and the audit log shows the ingress as the source address. Add them to `env` in the values file:
+
+```yaml
+env:
+  ReverseProxy__TrustedProxies__0: "10.244.3.17" # ingress controller address
+  ReverseProxy__TrustedProxies__1: "10.244.5.0/28" # or a network used only by the ingress controller
+```
+
+List only the ingress controller's addresses, not the whole pod or node network. Any machine in a listed network can choose the client address that the API sees. If pod addresses change, run the controller on a dedicated address range. See [Trusted proxies](api/README.md#trusted-proxies).
+
 #### Step 3: Deploy with Helm
 
 ```bash

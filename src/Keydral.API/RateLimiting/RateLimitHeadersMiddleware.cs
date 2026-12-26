@@ -3,7 +3,7 @@ using System.Threading.RateLimiting;
 namespace Keydral.API.RateLimiting;
 
 /// <summary>
-/// Middleware that injects <c>X-RateLimit-*</c> headers into every HTTP response.
+/// Middleware that injects <c>X-RateLimit-*</c> headers into HTTP responses.
 ///
 /// For endpoints annotated with <see cref="EndpointRateLimitPolicy"/>:
 /// <list type="bullet">
@@ -12,7 +12,9 @@ namespace Keydral.API.RateLimiting;
 ///         read from the live per-endpoint <see cref="PartitionedRateLimiter{HttpContext}"/>.</item>
 ///   <item><c>X-RateLimit-Reset</c>    – approximate Unix timestamp when the window resets.</item>
 /// </list>
-/// <c>Retry-After</c> is set by the rate-limiter's <c>OnRejected</c> callback on 429 responses.
+/// <c>Retry-After</c> is set on 429 responses by <see cref="RateLimitingExtensions.WriteRejectionAsync"/>.
+/// Responses sent before authentication completes (401, or 429 from the per-IP limit) carry no
+/// <c>X-RateLimit-*</c> headers, because the user whose quota they describe is not known yet.
 /// </summary>
 public sealed class RateLimitHeadersMiddleware
 {

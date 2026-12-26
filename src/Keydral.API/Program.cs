@@ -2,6 +2,7 @@ using Keydral.API.Authentication;
 using Keydral.API.Middleware;
 using Keydral.API.Endpoints;
 using Keydral.API.Auditing;
+using Keydral.API.Networking;
 using Keydral.API.RateLimiting;
 using Keydral.Core.Extensions;
 using Keydral.Storage;
@@ -88,6 +89,9 @@ builder.Services.AddAuthenticationAndAuthorization();
 // Add audit logging
 builder.Services.AddAuditLogging(builder.Configuration);
 
+// Trust X-Forwarded-For from configured reverse proxies only (none by default)
+builder.Services.AddTrustedProxies(builder.Configuration);
+
 // Add rate limiting (per-IP DDoS protection + per-user per-endpoint quotas)
 builder.Services.AddApiRateLimiting(builder.Configuration);
 
@@ -111,6 +115,14 @@ if (app.Environment.IsDevelopment())
     app.MapScalarApiReference().AllowAnonymous();
 }
 
+// Resolve the client address first: the per-IP limit and audit logging both use it.
+app.UseTrustedProxies();
+
+// Per-IP limit before everything else that handles requests, so that it covers every request,
+// including redirects to HTTPS and requests that fail authentication. Requests rejected here
+// get no audit entry; PerIpRejectionSummary logs a periodic count instead.
+app.UsePerIpRateLimit();
+
 app.UseHttpsRedirection();
 
 // Audit logging middleware (before authentication for complete tracing)
@@ -121,7 +133,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseUserContext();
 
-// Rate limiting after authentication so that the per-user partition key resolves
+// Per-user rate limiting after authentication so that the per-user partition key resolves
 // the authenticated identity (ClaimTypes.NameIdentifier / "sub" claim).
 // Per-user quotas only work correctly when context.User is populated first.
 app.UseRateLimitHeaders();
