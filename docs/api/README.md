@@ -333,17 +333,13 @@ Make the value of an earlier version the current value. It is stored as a new ve
 - `name` (string): Secret name (URL-encoded)
 - `version` (int): Number of the version whose value is restored
 
-**Response:** `200 OK`. `version` is the number of the new version. The value is not included, because a user can have write permission without read permission.
+**Response:** `200 OK`. `version` is the number of the new version. The value and the other details of the secret are not included, because a user can have write permission without read permission.
 
 ```json
 {
-  "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
   "name": "db-password",
-  "description": "Optional description",
   "version": 3,
-  "updatedAt": "2026-03-15T12:00:00Z",
-  "createdBy": "john@example.com",
-  "tags": "production,backend"
+  "updatedAt": "2026-03-15T12:00:00Z"
 }
 ```
 

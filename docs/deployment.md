@@ -698,9 +698,30 @@ Keydral now keeps the value of every version of a secret, encrypted, and can [re
 - **Values that cannot be decrypted are not copied:** those without a complete set of encryption fields, or whose master key is not in `"EncryptionKeys"`. See [Stored Secrets](#upgrading-stored-secrets).
 - **Stop all instances of the earlier version soon after the migration.** They still work, but do not save versions. If one of them changes a secret, the new version copies that value to the history the next time the secret is updated or restored. If the secret is changed twice by earlier instances, the value in between is lost.
 - **The database user needs** `SELECT` and `INSERT` on `"SecretVersions"`.
-- **All versions are kept,** also after a secret is deleted. The table grows with every change. A value that must not exist any more, not even encrypted, has to be removed from the database and its backups by hand.
+- **All versions are kept,** also after a secret is deleted. The table grows with every change. To remove a value completely, see [below](#remove-an-earlier-value).
 - **Undoing the migration deletes the version history.** Current values are not affected.
 - **Clients:** restoring returned `501` before. It now returns `200` with the new version number, without the value.
+
+#### Remove an Earlier Value
+
+A value that must not exist any more, not even encrypted, has to be removed from the database by hand. Follow this order:
+
+1. Store a new value with `PUT /api/secrets/{name}`. If you skip this step and remove the version that is still current, the API copies its value back to the history the next time the secret changes.
+2. List the versions with `GET /api/secrets/{name}/versions`. A version that was restored from the unwanted one has the same value, so remove it too.
+3. Delete the versions, but never the current one:
+
+   ```sql
+   DELETE FROM "SecretVersions" v
+   USING "Secrets" s
+   WHERE s."Id" = v."SecretId"
+     AND s."Name" = 'db-password'
+     AND v."VersionNumber" IN (3, 5)
+     AND v."VersionNumber" < s."CurrentVersion";
+   ```
+
+4. Remove the value from the database backups as well.
+
+For a deleted secret, delete its row in `"Secrets"` instead. That also deletes all its versions, and the name can be used again. The audit log is kept.
 
 ### Log Rotation
 

@@ -115,6 +115,28 @@ public class SecretVersionResponse
 }
 
 /// <summary>
+/// Response DTO for a restored secret. Contains only what the request itself has set, because the user may be
+/// allowed to write the secret but not to read it.
+/// </summary>
+public class RestoredSecretResponse
+{
+    /// <summary>
+    /// Secret name.
+    /// </summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Number of the new version, which is now the current one.
+    /// </summary>
+    public int Version { get; set; }
+
+    /// <summary>
+    /// When the new version was stored.
+    /// </summary>
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
 /// Response DTO for secret list item (without value).
 /// </summary>
 public class SecretListItemResponse

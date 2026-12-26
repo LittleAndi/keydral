@@ -394,6 +394,7 @@ public abstract class StoredSecretTests
         using var writeOnly = CreateClient(factory, "write-only");
         var name = await CreateAsync(writer, NewValue("first"));
         var path = $"/api/secrets/{name}";
+        await DatabaseApiFactory.SendAsync(writer, "PUT", path, new { value = NewValue("second"), description = "private", tags = "private" });
 
         var (deniedRestore, _) = await DatabaseApiFactory.SendAsync(readOnly, "POST", $"{path}/restore/1");
         var versionsAfterDenied = await GetVersionsAsync(factory, name);
@@ -403,11 +404,13 @@ public abstract class StoredSecretTests
         var (deniedList, _) = await DatabaseApiFactory.SendAsync(writeOnly, "GET", $"{path}/versions");
 
         Assert.Equal((HttpStatusCode.Forbidden, HttpStatusCode.OK), (deniedRestore, allowedList));
-        Assert.Single(versionsAfterDenied);
+        Assert.Equal(2, versionsAfterDenied.Count);
         Assert.Equal(
             (HttpStatusCode.OK, HttpStatusCode.Forbidden, HttpStatusCode.Forbidden), (allowedRestore, deniedRead, deniedList));
-        Assert.False(JsonDocument.Parse(answer).RootElement.TryGetProperty("value", out _));
-        Assert.DoesNotContain("plaintext", answer);
+        Assert.Equal(
+            ["name", "updatedAt", "version"],
+            JsonDocument.Parse(answer).RootElement.EnumerateObject().Select(property => property.Name).Order());
+        Assert.Equal((NewValue("first"), 3), await ReadAsync(writer, name));
     }
 
     public virtual async Task VersionsOfDeletedSecretAreKeptButNotAvailable()

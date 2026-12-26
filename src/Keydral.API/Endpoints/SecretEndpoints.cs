@@ -610,9 +610,9 @@ public static class SecretEndpoints
 
     /// <summary>
     /// Store the value of an earlier version as a new version. The earlier version is not changed. The answer
-    /// does not contain the value, because the user may be allowed to write the secret but not to read it.
+    /// does not describe the secret, because the user may be allowed to write it but not to read it.
     /// </summary>
-    private static async Task<Results<Ok<SecretListItemResponse>, NotFound<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult, ProblemHttpResult>> RestoreSecretVersion(
+    private static async Task<Results<Ok<RestoredSecretResponse>, NotFound<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult, ProblemHttpResult>> RestoreSecretVersion(
         string name,
         int version,
         HttpContext context,
@@ -677,7 +677,12 @@ public static class SecretEndpoints
                 secret.Id,
                 change: new() { ["newVersion"] = newVersion });
 
-            return TypedResults.Ok(SearchFilterService.ToSecretListItem(secret));
+            return TypedResults.Ok(new RestoredSecretResponse
+            {
+                Name = secret.Name,
+                Version = secret.CurrentVersion,
+                UpdatedAt = secret.UpdatedAt
+            });
         }
         catch (SecretDecryptionException ex)
         {
