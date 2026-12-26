@@ -588,7 +588,7 @@ If Keycloak uses another address, set `keycloak_url` in the [CLI configuration f
 
 The CLI never switches between `https` and `http` by itself. It stores the address when you log in, so a file from an older CLI version can contain the old default, `http://localhost:8080`. If `keydral login` can't reach Keycloak, change `keycloak_url` in that file to `https://localhost:8080`.
 
-Then run `keydral login`, open the address it shows and approve the login. Password login is turned off for the CLI's client.
+Then run `keydral login`, open the address it shows, enter the code and approve the login. If the CLI also shows an address that contains the code, you can open that one instead. Password login is turned off for the CLI's client.
 
 ### Create the First Policies
 

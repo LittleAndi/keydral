@@ -53,7 +53,7 @@ public class SecretCommand
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {Markup.Escape(ex.Message)}");
+            AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {ConsoleText.Escape(ex.Message)}");
             Environment.Exit(1);
         }
     }

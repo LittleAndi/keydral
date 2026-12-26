@@ -11,34 +11,50 @@ namespace Keydral.CLI.Commands;
 public class LoginCommand
 {
     private readonly ConfigManager _configManager;
+    private readonly IAnsiConsole _console;
+    private readonly HttpClient? _httpClient;
     private const int PollingStatusRefreshMilliseconds = 200;
     private static readonly TimeSpan ShortLivedTokenWarningThreshold = TimeSpan.FromMinutes(5);
 
     public LoginCommand(ConfigManager configManager)
+        : this(configManager, AnsiConsole.Console, httpClient: null)
     {
-        _configManager = configManager;
     }
 
-    public async Task ExecuteAsync()
+    internal LoginCommand(ConfigManager configManager, IAnsiConsole console, HttpClient? httpClient)
+    {
+        _configManager = configManager;
+        _console = console;
+        _httpClient = httpClient;
+    }
+
+    /// <summary>
+    /// Log in and return the exit code.
+    /// </summary>
+    public async Task<int> ExecuteAsync()
     {
         CliConfig? config = null;
         try
         {
             config = await _configManager.LoadAsync();
 
-            AnsiConsole.MarkupLine("[bold cyan]Keydral CLI Login[/]");
-            AnsiConsole.MarkupLine($"[dim]{Markup.Escape($"Keycloak: {config.KeycloakUrl}")}[/]");
-            AnsiConsole.MarkupLine("");
+            _console.MarkupLine("[bold cyan]Keydral CLI Login[/]");
+            _console.MarkupLine($"[dim]{ConsoleText.Escape($"Keycloak: {config.KeycloakUrl}")}[/]");
+            _console.MarkupLine("");
 
-            var authService = new AuthenticationService(config.KeycloakUrl, config.Realm, config.ClientId);
+            var authService = new AuthenticationService(
+                config.KeycloakUrl, config.Realm, config.ClientId, _httpClient);
 
-            AnsiConsole.MarkupLine("[yellow]Requesting device code...[/]");
+            _console.MarkupLine("[yellow]Requesting device code...[/]");
             var deviceAuth = await authService.RequestDeviceCodeAsync();
 
-            AnsiConsole.MarkupLine("");
-            AnsiConsole.MarkupLine("[bold green]Device Code:[/] " + deviceAuth.UserCode);
-            AnsiConsole.MarkupLine($"[yellow]Visit:[/] {deviceAuth.VerificationUrl}");
-            AnsiConsole.MarkupLine("");
+            _console.MarkupLine("");
+            _console.MarkupLine("[bold green]Device Code:[/] " + ConsoleText.Escape(deviceAuth.UserCode));
+            WriteAddress("Visit:", deviceAuth.VerificationUri);
+            if (deviceAuth.VerificationUriComplete is not null)
+                WriteAddress("Or open this address, which contains the code:", deviceAuth.VerificationUriComplete);
+
+            _console.MarkupLine("");
 
             var tokenResponse = await WaitForAuthorizationAsync(authService, deviceAuth);
 
@@ -51,53 +67,64 @@ public class LoginCommand
 
             var warnings = await SaveLoginAsync(config, tokenResponse, username, userId);
 
-            AnsiConsole.MarkupLine("");
-            AnsiConsole.MarkupLine("[bold green]✓ Login successful![/]");
-            AnsiConsole.MarkupLine($"[dim]Username: {username}[/]");
+            _console.MarkupLine("");
+            _console.MarkupLine("[bold green]✓ Login successful![/]");
+            _console.MarkupLine($"[dim]Username: {ConsoleText.Escape(username)}[/]");
 
             foreach (var warning in warnings)
             {
-                AnsiConsole.MarkupLine($"[bold yellow]⚠ {Markup.Escape(warning)}[/]");
+                _console.MarkupLine($"[bold yellow]⚠ {ConsoleText.Escape(warning)}[/]");
             }
 
             var tokenLifetimeWarning = GetTokenLifetimeWarning(claims, DateTimeOffset.UtcNow);
             if (tokenLifetimeWarning is not null)
             {
-                AnsiConsole.MarkupLine($"[bold yellow]⚠ {Markup.Escape(tokenLifetimeWarning)}[/]");
+                _console.MarkupLine($"[bold yellow]⚠ {ConsoleText.Escape(tokenLifetimeWarning)}[/]");
             }
 
-            AnsiConsole.MarkupLine("");
-            AnsiConsole.MarkupLine("[dim]You can now use:[/]");
-            AnsiConsole.MarkupLine("  [cyan]keydral secret list[/]");
-            AnsiConsole.MarkupLine("  [cyan]keydral secret get <name>[/]");
-            AnsiConsole.MarkupLine("  [cyan]keydral secret set <name> <value>[/]");
+            _console.MarkupLine("");
+            _console.MarkupLine("[dim]You can now use:[/]");
+            _console.MarkupLine("  [cyan]keydral secret list[/]");
+            _console.MarkupLine("  [cyan]keydral secret get <name>[/]");
+            _console.MarkupLine("  [cyan]keydral secret set <name> <value>[/]");
+            return 0;
         }
         catch (OAuth2Exception ex)
         {
             if (ex.IsRecoverable)
             {
-                AnsiConsole.MarkupLine($"[bold yellow]⚠ Login was interrupted:[/] {ex.Message}");
+                _console.MarkupLine($"[bold yellow]⚠ Login was interrupted:[/] {ConsoleText.Escape(ex.Message)}");
             }
             else
             {
-                AnsiConsole.MarkupLine($"[bold red]✗ Login failed:[/] {ex.Message}");
+                _console.MarkupLine($"[bold red]✗ Login failed:[/] {ConsoleText.Escape(ex.Message)}");
                 if (!string.IsNullOrEmpty(ex.ErrorCode))
                 {
-                    AnsiConsole.MarkupLine($"[dim]Error code: {ex.ErrorCode}[/]");
+                    _console.MarkupLine($"[dim]Error code: {ConsoleText.Escape(ex.ErrorCode)}[/]");
                 }
             }
-            Environment.Exit(1);
+
+            return 1;
         }
         catch (Exception ex)
         {
             var failure = config is null
                 ? null
                 : KeycloakConnection.DescribeFailure(ex, config.KeycloakUrl, _configManager.ConfigPath);
-            AnsiConsole.MarkupLine(failure is null
-                ? $"[bold red]✗ Unexpected error:[/] {Markup.Escape(ex.Message)}"
-                : $"[bold red]✗ Login failed:[/] {Markup.Escape(failure)}.");
-            Environment.Exit(1);
+            _console.MarkupLine(failure is null
+                ? $"[bold red]✗ Unexpected error:[/] {ConsoleText.Escape(ex.Message)}"
+                : $"[bold red]✗ Login failed:[/] {ConsoleText.Escape(failure)}.");
+            return 1;
         }
+    }
+
+    /// <summary>
+    /// The address is written as plain text, because the console would break a long markup line in the middle of it.
+    /// </summary>
+    private void WriteAddress(string label, string address)
+    {
+        _console.Markup($"[yellow]{label}[/] ");
+        _console.Profile.Out.Writer.WriteLine(ConsoleText.RemoveControlCharacters(address));
     }
 
     /// <summary>
@@ -170,7 +197,7 @@ public class LoginCommand
         }
     }
 
-    private static async Task<TokenResponse> WaitForAuthorizationAsync(
+    private async Task<TokenResponse> WaitForAuthorizationAsync(
         AuthenticationService authService,
         DeviceAuthorizationResponse deviceAuth)
     {
@@ -178,7 +205,7 @@ public class LoginCommand
         var currentStatus = "Waiting for authorization...";
         var expiresAt = DateTimeOffset.UtcNow.AddSeconds(deviceAuth.ExpiresIn);
 
-        return await AnsiConsole.Status()
+        return await _console.Status()
             .Spinner(Spinner.Known.Dots)
             .StartAsync(BuildPollingStatus(GetCurrentStatus(), GetSecondsRemaining(expiresAt)), async ctx =>
             {
@@ -215,7 +242,7 @@ public class LoginCommand
     }
 
     private static string BuildPollingStatus(string status, int secondsRemaining) =>
-        $"{Markup.Escape(status)} [dim](expires in {secondsRemaining}s)[/]";
+        $"{ConsoleText.Escape(status)} [dim](expires in {secondsRemaining}s)[/]";
 
     private static int GetSecondsRemaining(DateTimeOffset expiresAt) =>
         Math.Max(0, (int)Math.Ceiling((expiresAt - DateTimeOffset.UtcNow).TotalSeconds));

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using Keydral.CLI.Config;
 
 namespace Keydral.CLI.Tests;
@@ -83,7 +84,7 @@ public class LogoutProcessTests
         var content = $$"""{"keycloak_url":"{{address}}"}""";
         config.WriteRaw(content);
 
-        var result = await RunAsync(config.Root, configHome: config.Root, command: "login");
+        var result = await RunAsync(config.Root, configHome: config.Root, "login");
 
         // The console wraps long lines.
         var output = string.Concat(result.Output.Where(character => !char.IsWhiteSpace(character)));
@@ -93,6 +94,24 @@ public class LogoutProcessTests
         Assert.DoesNotContain("Exception", output);
         Assert.Empty(server.Requests);
         Assert.Equal(content, File.ReadAllText(config.ConfigPath));
+    }
+
+    [LinuxFact]
+    public async Task Refresh_WithMarkupAndControlCharactersInError_ShowsPlainText()
+    {
+        using var server = new StubServer(HttpStatusCode.BadRequest, JsonSerializer.Serialize(
+            new { error = "x", error_description = "a\x1b[2J[red]b" }));
+
+        foreach (var command in new[] { "secret", "audit" })
+        {
+            using var config = new TemporaryConfig();
+            config.WriteLoggedIn(server.Url, expiresInSeconds: -60);
+
+            var result = await RunAsync(config.Root, configHome: config.Root, command, "search");
+
+            Assert.Equal(1, result.ExitCode);
+            Assert.Contains("(a[2J[red]b)", result.Output, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -126,7 +145,7 @@ public class LogoutProcessTests
     }
 
     private static async Task<(int ExitCode, string Output)> RunAsync(
-        string home, string? configHome, string command = "logout")
+        string home, string? configHome, params string[] arguments)
     {
         var configPath = ResolveConfigPath(home, configHome);
         if (!configPath.StartsWith(PrivateFile.ResolvePath(home) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
@@ -139,7 +158,11 @@ public class LogoutProcessTests
             RedirectStandardError = true
         };
         startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Keydral.CLI.dll"));
-        startInfo.ArgumentList.Add(command);
+        foreach (var argument in arguments.DefaultIfEmpty("logout"))
+        {
+            startInfo.ArgumentList.Add(argument);
+        }
+
         startInfo.Environment["HOME"] = home;
         startInfo.Environment.Remove("XDG_CONFIG_HOME");
         if (configHome is not null)

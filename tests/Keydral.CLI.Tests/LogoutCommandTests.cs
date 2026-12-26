@@ -74,6 +74,19 @@ public class LogoutCommandTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_WithMarkupAndControlCharactersInSetting_ShowsPlainText()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn("https://keycloak.example/\x1b[2J[red]\x9b");
+        var handler = new RecordingHandler(_ => throw new HttpRequestException("no connection"));
+
+        var result = await RunAsync(config, handler);
+
+        AssertLoggedOutWithWarning(config, result, "could not be reached");
+        Assert.Contains("at https://keycloak.example/[2J[red]:", result.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WhenServerDoesNotAnswer_RemovesSessionAndWarns()
     {
         using var config = new TemporaryConfig();

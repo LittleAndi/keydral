@@ -146,10 +146,32 @@ public class AuthenticationService
         {
             DeviceCode = json.DeviceCode,
             UserCode = json.UserCode,
-            VerificationUrl = json.VerificationUrl,
+            VerificationUri = ReadAddress(json.VerificationUri)
+                ?? throw new OAuth2Exception("invalid_response", "The server sent no address to approve the login at."),
+            VerificationUriComplete = ReadAddress(json.VerificationUriComplete),
             ExpiresIn = json.ExpiresIn,
             Interval = json.Interval
         };
+    }
+
+    /// <summary>
+    /// An address that the user is asked to open, or null when the server sent none.
+    /// </summary>
+    private static string? ReadAddress(string? value)
+    {
+        // Checked after the cleaning, so that the address that is shown is the one that was checked.
+        var address = ConsoleText.RemoveControlCharacters(value).Trim();
+        if (address.Length == 0)
+            return null;
+
+        if (!Uri.TryCreate(address, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+        {
+            throw new OAuth2Exception("invalid_response",
+                "The server sent an address to approve the login at that is not a valid http or https address.");
+        }
+
+        return address;
     }
 
     /// <summary>
@@ -380,11 +402,11 @@ internal class DeviceCodeResponse
     [JsonPropertyName("user_code")]
     public string UserCode { get; set; } = string.Empty;
 
-    [JsonPropertyName("verification_url")]
-    public string VerificationUrl { get; set; } = string.Empty;
-
     [JsonPropertyName("verification_uri")]
-    public string VerificationUri { get; set; } = string.Empty;
+    public string? VerificationUri { get; set; }
+
+    [JsonPropertyName("verification_uri_complete")]
+    public string? VerificationUriComplete { get; set; }
 
     [JsonPropertyName("expires_in")]
     public int ExpiresIn { get; set; }
@@ -400,7 +422,13 @@ public class DeviceAuthorizationResponse
 {
     public string DeviceCode { get; set; } = string.Empty;
     public string UserCode { get; set; } = string.Empty;
-    public string VerificationUrl { get; set; } = string.Empty;
+    public string VerificationUri { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The address with the code in it, if the server sent one.
+    /// </summary>
+    public string? VerificationUriComplete { get; set; }
+
     public int ExpiresIn { get; set; }
     public int Interval { get; set; }
 }
