@@ -157,6 +157,7 @@ Retrieve a specific secret by name with decrypted value.
 
 - `404 Not Found`: Secret not found
 - `403 Forbidden`: User lacks read permission. The answer is the same whether or not the secret exists
+- `500 Internal Server Error` with the title `The stored value cannot be decrypted`: The API uses another master key than the one that protects the secret, or the stored data is damaged. The application log has the reason. See [Master Key](../SETUP.md#master-key)
 - `503 Service Unavailable`: The read could not be recorded in the [audit log](#what-is-recorded), so the value is not returned
 
 ---
@@ -277,36 +278,26 @@ Retrieve version history for a secret.
 
 **POST** `/api/secrets/{name}/restore/{version}`
 
-Restore a secret to a previous version.
+**Not supported yet** ([#39](https://github.com/LittleAndi/keydral/issues/39)). Earlier values are not stored, so the request changes nothing and returns `501 Not Implemented`:
+
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.2",
+  "title": "Restore is not supported",
+  "status": 501,
+  "detail": "Restoring earlier versions is not supported yet. Nothing was changed."
+}
+```
 
 **Path Parameters:**
 
 - `name` (string): Secret name (URL-encoded)
 - `version` (int): Version number to restore to
 
-**Request Body:**
+**Other errors:**
 
-```json
-{
-  "changeDescription": "Reverting to stable version"
-}
-```
-
-**Response:**
-
-```json
-{
-  "success": true,
-  "version": 5,
-  "message": "Secret restored to version 3"
-}
-```
-
-**Errors:**
-
+- `404 Not Found`: Secret not found
 - `403 Forbidden`: User lacks write permission
-- `409 Conflict`: The secret was changed by another request at the same time, so nothing was changed
-- `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
 

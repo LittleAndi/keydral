@@ -547,6 +547,15 @@ dotnet test tests/Keydral.Encryption.Tests/Keydral.Encryption.Tests.csproj
 dotnet test /p:CollectCoverage=true
 ```
 
+### PostgreSQL Tests
+
+Some tests need a PostgreSQL server and are reported as skipped without one. Set `KEYDRAL_TEST_POSTGRES` to the connection string of a user that may create databases. Each test creates its own database and deletes it afterwards. CI always runs them.
+
+```bash
+export KEYDRAL_TEST_POSTGRES="Host=localhost;Port=5432;Username=<user>;Password=<password>;Database=postgres"
+dotnet test tests/Keydral.API.Tests/Keydral.API.Tests.csproj --filter "FullyQualifiedName~PostgreSql"
+```
+
 ### Integration Tests
 
 ```bash
@@ -667,6 +676,30 @@ The `Encryption` section in `appsettings.json` controls envelope encryption beha
 | `SecureWipeEnabled` | `bool` | `true` | When `true`, key material is overwritten with random bytes before zeroing (slower, more secure). When `false`, only a cryptographic zero-wipe is performed. |
 
 > **Important:** Setting `Algorithm` to any value other than `"AES-256-GCM"` — for example `"AES-128-GCM"` or `"ChaCha20"` — will cause Keydral to throw a clear `InvalidOperationException` **at startup** during service registration. No other algorithms are implemented or planned.
+
+### Master Key
+
+The API encrypts each secret value with its own random data key, and encrypts that data key with the master key. Both encryptions are tied to the ID of the secret, its version number and the ID of the master key. An encrypted value therefore works only in its own row: copied to another secret, or put back after an update, it cannot be decrypted.
+
+**The `EncryptionKeys` table lists the master keys that have protected a secret.** It holds IDs and metadata, never keys. The API adds a row in the same transaction as the first secret that uses a master key. The encrypted data keys are stored with the secrets.
+
+**The ID of a master key is calculated from the key** with a one-way function (HMAC-SHA256). The same key has the same ID in every installation, and another key has another ID. The ID does not reveal the key and can be logged. To see which master key protects each secret:
+
+```sql
+SELECT s."Name", s."CurrentVersion", s."EncryptionKeyId" AS "MasterKeyId", k."CreatedAt" AS "KeyFirstUsed"
+FROM "Secrets" s
+LEFT JOIN "EncryptionKeys" k ON k."Id" = s."EncryptionKeyId"
+WHERE NOT s."IsDeleted"
+ORDER BY s."Name";
+```
+
+**If the master key is lost, the secrets it protects are lost.** Nothing in the database can recover them. Keep a backup of the key, separate from the database backups.
+
+**If the master key is replaced,** the API uses the new key after a restart. All API instances must use the same key. Rotation is not supported yet ([#2](https://github.com/LittleAndi/keydral/issues/2)), so existing secrets are not converted:
+
+- Reading a secret that another master key protects returns `500`, and the audit log has a `FAILED` entry. The application log names both keys: `The value was encrypted with master key <ID>, but the loaded master key is <ID>`.
+- Put the earlier key back and restart the API to read those secrets again.
+- Updating a secret stores the new value with the new key. The earlier value is not needed for that.
 
 ### appsettings.Development.json
 

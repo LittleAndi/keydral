@@ -73,7 +73,7 @@ Options evaluated:
 
 1. `secrets` — encrypted secret data + metadata
 2. `secret_versions` — version tracking
-3. `encryption_keys` — data key IDs + encrypted master key
+3. `encryption_keys` — IDs and metadata of the master keys in use, never key material
 4. `policies` — RBAC rules (path-based)
 5. `audit_logs` — append-only access logs
 6. `users` (optional) — local cache of Keycloak identity
