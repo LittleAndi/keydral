@@ -21,12 +21,13 @@ public class LoginCommand
 
     public async Task ExecuteAsync()
     {
+        CliConfig? config = null;
         try
         {
-            var config = await _configManager.LoadAsync();
+            config = await _configManager.LoadAsync();
 
             AnsiConsole.MarkupLine("[bold cyan]Keydral CLI Login[/]");
-            AnsiConsole.MarkupLine($"[dim]Keycloak: {config.KeycloakUrl}[/]");
+            AnsiConsole.MarkupLine($"[dim]{Markup.Escape($"Keycloak: {config.KeycloakUrl}")}[/]");
             AnsiConsole.MarkupLine("");
 
             var authService = new AuthenticationService(config.KeycloakUrl, config.Realm, config.ClientId);
@@ -89,7 +90,12 @@ public class LoginCommand
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[bold red]✗ Unexpected error:[/] {ex.Message}");
+            var failure = config is null
+                ? null
+                : KeycloakConnection.DescribeFailure(ex, config.KeycloakUrl, _configManager.ConfigPath);
+            AnsiConsole.MarkupLine(failure is null
+                ? $"[bold red]✗ Unexpected error:[/] {Markup.Escape(ex.Message)}"
+                : $"[bold red]✗ Login failed:[/] {Markup.Escape(failure)}.");
             Environment.Exit(1);
         }
     }
@@ -120,7 +126,7 @@ public class LoginCommand
             {
                 var newSession = config.WithoutSession();
                 newSession.SessionServer = config.GetServer();
-                await ServerSession.TryRevokeAsync(newSession, tokenResponse.RefreshToken);
+                await ServerSession.TryRevokeAsync(newSession, tokenResponse.RefreshToken, _configManager.ConfigPath);
             }
 
             throw;
@@ -138,7 +144,7 @@ public class LoginCommand
             var failure = ServerSession.IsSame(previous.AccessToken, tokenResponse.AccessToken) switch
             {
                 true => null, // The new login continues the session, and logout ends it.
-                false => await ServerSession.TryRevokeAsync(previous, previous.RefreshToken),
+                false => await ServerSession.TryRevokeAsync(previous, previous.RefreshToken, _configManager.ConfigPath),
                 null => "the CLI could not tell it apart from the new session"
             };
             if (failure is not null)

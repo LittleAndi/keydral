@@ -17,7 +17,8 @@ internal static class CommandAuthentication
         if (!config.IsSessionServer())
         {
             throw new InvalidOperationException(
-                "Your login was not made with the Keycloak server and realm in the configuration. Please run: keydral login");
+                $"Your login was not made with the Keycloak server and realm in the configuration, {config.GetServer()} " +
+                $"(keycloak_url and realm in {configManager.ConfigPath}). Please run: keydral login");
         }
 
         if (!config.IsTokenValid() && !string.IsNullOrWhiteSpace(config.RefreshToken))
@@ -49,6 +50,11 @@ internal static class CommandAuthentication
         }
         catch (Exception ex)
         {
+            // Another login would not help when there is no connection.
+            var failure = KeycloakConnection.DescribeFailure(ex, config.KeycloakUrl, configManager.ConfigPath);
+            if (failure is not null)
+                throw new InvalidOperationException($"Could not refresh your session. {failure}.", ex);
+
             throw new InvalidOperationException($"Could not refresh your session ({ex.Message}). Please run: keydral login", ex);
         }
 
@@ -69,7 +75,7 @@ internal static class CommandAuthentication
                 "Please run the command again.");
         }
 
-        await ServerSession.TryRevokeAsync(config, tokenResponse.RefreshToken ?? refreshToken);
+        await ServerSession.TryRevokeAsync(config, tokenResponse.RefreshToken ?? refreshToken, configManager.ConfigPath);
         throw new InvalidOperationException(loggedOut
             ? "You logged out while this command was running. Please run: keydral login"
             : "Your login changed while this command was running. Please run the command again.");

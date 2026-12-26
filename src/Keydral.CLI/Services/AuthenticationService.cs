@@ -1,4 +1,5 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Runtime.ExceptionServices;
 using System.Text.Json.Serialization;
 
 namespace Keydral.CLI.Services;
@@ -92,7 +93,7 @@ public class AuthenticationService
         HttpClient? httpClient = null,
         Func<TimeSpan, Task>? delayAsync = null)
     {
-        _keycloakUrl = keycloakUrl.TrimEnd('/');
+        _keycloakUrl = keycloakUrl?.TrimEnd('/') ?? string.Empty; // The configuration file can contain null.
         _realm = realm;
         _clientId = clientId;
         _httpClient = httpClient ?? SharedHttpClient;
@@ -171,6 +172,8 @@ public class AuthenticationService
         const int MaxInterval = 30; // RFC 8628 recommended max interval
         const int BackoffIncrement = 5; // RFC 8628 slow_down increment
 
+        HttpRequestException? connectionFailure = null;
+
         ReportPollingUpdate(onProgress, DeviceFlowPollStage.WaitingForAuthorization, interval);
 
         while ((DateTime.UtcNow - startTime).TotalSeconds < expiresIn)
@@ -187,6 +190,7 @@ public class AuthenticationService
 
                 request.Content = content;
                 var response = await SendAsync(request);
+                connectionFailure = null;
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -252,13 +256,17 @@ public class AuthenticationService
             {
                 throw; // Re-throw OAuth2 errors immediately
             }
-            catch (HttpRequestException)
+            catch (HttpRequestException ex)
             {
+                connectionFailure = ex;
                 // Network error, retry after interval
                 ReportPollingUpdate(onProgress, DeviceFlowPollStage.Retrying, interval);
                 await _delayAsync(TimeSpan.FromSeconds(interval));
             }
         }
+
+        if (connectionFailure is not null)
+            ExceptionDispatchInfo.Throw(connectionFailure);
 
         throw new OAuth2Exception("timeout", "Device code authorization timed out. Please check your internet connection and try again.", isRecoverable: true);
     }

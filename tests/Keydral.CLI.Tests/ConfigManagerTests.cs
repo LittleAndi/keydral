@@ -207,6 +207,63 @@ public class ConfigManagerTests
     }
 
     [Fact]
+    public async Task LoadAsync_WithoutKeycloakUrl_UsesHttps()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteRaw("""{"api_url":"https://api.example"}""");
+
+        Assert.Equal("https://localhost:8080", (await config.CreateManager().LoadAsync()).KeycloakUrl);
+        Assert.Equal("https://localhost:8080", new CliConfig().KeycloakUrl);
+    }
+
+    [Fact]
+    public async Task UpdateTokenAsync_KeepsStoredKeycloakUrl()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteRaw("""{"keycloak_url":"http://localhost:8080"}""");
+
+        await config.CreateManager().UpdateTokenAsync(
+            "access", "refresh", 300, "alice", "alice-id", "http://localhost:8080/realms/keydral");
+
+        Assert.Equal("http://localhost:8080", (string?)config.ReadJson()["keycloak_url"]);
+    }
+
+    [Fact]
+    public async Task GetAuthenticatedConfigAsync_WithoutKeycloakUrlAndLoginOverHttp_NamesServerAndSetting()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn(sessionServer: "http://localhost:8080/realms/custom-realm");
+        var json = config.ReadJson();
+        json.Remove("keycloak_url");
+        config.WriteRaw(json.ToJsonString());
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CommandAuthentication.GetAuthenticatedConfigAsync(config.CreateManager()));
+
+        Assert.Contains("https://localhost:8080/realms/custom-realm", exception.Message);
+        Assert.Contains($"keycloak_url and realm in {config.ConfigPath}", exception.Message);
+        Assert.Contains("keydral login", exception.Message);
+    }
+
+    [Fact]
+    public async Task GetAuthenticatedConfigAsync_WhenServerHasNoHttps_FailsWithoutUsingHttp()
+    {
+        using var server = new StubServer(HttpStatusCode.OK, """{"access_token":"new-access","expires_in":300}""");
+        using var config = new TemporaryConfig();
+        var address = server.Url.Replace("http://", "https://");
+        config.WriteLoggedIn(address, expiresInSeconds: -60);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CommandAuthentication.GetAuthenticatedConfigAsync(config.CreateManager()));
+
+        Assert.Contains($"could not be reached at {address}: the secure connection failed", exception.Message);
+        Assert.Contains($"set keycloak_url in {config.ConfigPath}", exception.Message);
+        Assert.DoesNotContain(TemporaryConfig.RefreshToken, exception.Message);
+        Assert.Empty(server.Requests);
+        Assert.Equal(TemporaryConfig.RefreshToken, (string?)config.ReadJson()["refresh_token"]);
+    }
+
+    [Fact]
     public async Task GetAuthenticatedConfigAsync_WithoutRecordedServer_RefreshesAndRecordsIt()
     {
         using var server = new StubServer(HttpStatusCode.OK, """{"access_token":"new-access","expires_in":300}""");

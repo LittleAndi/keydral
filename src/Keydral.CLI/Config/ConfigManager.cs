@@ -25,6 +25,8 @@ public class ConfigManager
         _writeFile = writeFile ?? PrivateFile.WriteAsync;
     }
 
+    internal string ConfigPath => _configPath;
+
     /// <summary>
     /// Load configuration from disk, or return the default when there is no file.
     /// Throws when the file exists but can't be read.

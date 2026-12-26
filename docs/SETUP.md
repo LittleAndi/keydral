@@ -578,11 +578,15 @@ Access to secrets comes only from policies, for administrators too. A policy can
 
 ### Log In
 
-The CLI must use the same Keycloak address as the API, including `http` or `https`. Its default is `http://localhost:8080`. With Aspire and a trusted development certificate, Keycloak uses `https`. Set the address in the [CLI configuration file](#where-the-cli-stores-your-login) before you log in. Create the file if it doesn't exist:
+The CLI must use the same Keycloak address as the API, including `http` or `https`. Its default is `https://localhost:8080`, which matches Aspire with a trusted development certificate.
+
+If Keycloak uses another address, set `keycloak_url` in the [CLI configuration file](#where-the-cli-stores-your-login) before you log in. Create the file if it doesn't exist. Use `http` only for local development, when HTTPS is turned off in the local stack. That is the case with Aspire when the development certificate isn't trusted, and with the Dev Container and the manual setup:
 
 ```json
-{ "keycloak_url": "https://localhost:8080" }
+{ "keycloak_url": "http://localhost:8080" }
 ```
+
+The CLI never switches between `https` and `http` by itself. It stores the address when you log in, so a file from an older CLI version can contain the old default, `http://localhost:8080`. If `keydral login` can't reach Keycloak, change `keycloak_url` in that file to `https://localhost:8080`.
 
 Then run `keydral login`, open the address it shows and approve the login. Password login is turned off for the CLI's client.
 

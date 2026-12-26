@@ -74,6 +74,27 @@ public class LogoutProcessTests
         Assert.Equal(before, File.ReadAllText(config.ConfigPath));
     }
 
+    [LinuxFact]
+    public async Task Login_WhenServerHasNoHttps_NamesAddressAndSetting()
+    {
+        using var server = new StubServer(HttpStatusCode.OK);
+        using var config = new TemporaryConfig();
+        var address = server.Url.Replace("http://", "https://");
+        var content = $$"""{"keycloak_url":"{{address}}"}""";
+        config.WriteRaw(content);
+
+        var result = await RunAsync(config.Root, configHome: config.Root, command: "login");
+
+        // The console wraps long lines.
+        var output = string.Concat(result.Output.Where(character => !char.IsWhiteSpace(character)));
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains($"Keycloakcouldnotbereachedat{address}:", output);
+        Assert.Contains($"setkeycloak_urlin{config.ConfigPath}", output);
+        Assert.DoesNotContain("Exception", output);
+        Assert.Empty(server.Requests);
+        Assert.Equal(content, File.ReadAllText(config.ConfigPath));
+    }
+
     [Fact]
     public async Task RunAsync_WithConfigOutsideTemporaryDirectory_IsRefused()
     {
@@ -104,7 +125,8 @@ public class LogoutProcessTests
         }
     }
 
-    private static async Task<(int ExitCode, string Output)> RunAsync(string home, string? configHome)
+    private static async Task<(int ExitCode, string Output)> RunAsync(
+        string home, string? configHome, string command = "logout")
     {
         var configPath = ResolveConfigPath(home, configHome);
         if (!configPath.StartsWith(PrivateFile.ResolvePath(home) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
@@ -117,7 +139,7 @@ public class LogoutProcessTests
             RedirectStandardError = true
         };
         startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Keydral.CLI.dll"));
-        startInfo.ArgumentList.Add("logout");
+        startInfo.ArgumentList.Add(command);
         startInfo.Environment["HOME"] = home;
         startInfo.Environment.Remove("XDG_CONFIG_HOME");
         if (configHome is not null)

@@ -69,7 +69,8 @@ public class LogoutCommandTests
 
         var result = await RunAsync(config, handler);
 
-        AssertLoggedOutWithWarning(config, result, "could not be reached");
+        AssertLoggedOutWithWarning(config, result, "could not be reached at https://keycloak.example:");
+        Assert.Contains($"set keycloak_url in {config.ConfigPath}", result.Output);
     }
 
     [Fact]

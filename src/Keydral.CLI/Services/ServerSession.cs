@@ -15,7 +15,7 @@ internal static class ServerSession
     /// Returns null on success, or the reason why the session could not be ended.
     /// </summary>
     public static async Task<string?> TryRevokeAsync(
-        CliConfig config, string refreshToken, HttpClient? httpClient = null, TimeSpan? timeout = null)
+        CliConfig config, string refreshToken, string configPath, HttpClient? httpClient = null, TimeSpan? timeout = null)
     {
         if (!config.IsSessionServer())
             return "the login was not made with the Keycloak server and realm in the configuration";
@@ -32,14 +32,10 @@ internal static class ServerSession
         {
             return ex.Message;
         }
-        catch (OperationCanceledException)
+        catch (Exception ex)
         {
-            return "the server did not answer in time";
-        }
-        catch (Exception)
-        {
-            // For example no connection, or an invalid Keycloak URL in the configuration.
-            return "the server could not be reached";
+            return KeycloakConnection.DescribeFailure(ex, config.KeycloakUrl, configPath)
+                ?? "the request to Keycloak failed";
         }
     }
 

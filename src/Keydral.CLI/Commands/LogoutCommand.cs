@@ -96,6 +96,7 @@ public class LogoutCommand
         if (string.IsNullOrWhiteSpace(session.RefreshToken))
             return "no refresh token was stored, and the CLI needs one to end the session";
 
-        return await ServerSession.TryRevokeAsync(session, session.RefreshToken, _httpClient, _revocationTimeout);
+        return await ServerSession.TryRevokeAsync(
+            session, session.RefreshToken, _configManager.ConfigPath, _httpClient, _revocationTimeout);
     }
 }
