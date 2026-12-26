@@ -677,7 +677,7 @@ The API encrypts each secret value with its own random data key, and encrypts th
 This detects some changes made directly in the database, but not all:
 
 - **Detected,** so that reading fails: values, data keys or names moved between secrets, and an older value put back without its version number.
-- **Not detected:** a complete older state of the same secret (the encrypted fields together with `CurrentVersion`), a deleted row, and changes to policies.
+- **Not detected:** a complete older state of the same secret (the encrypted fields together with `CurrentVersion`), a deleted row, changes to other columns such as `Description`, `Tags`, `CreatedBy` and `IsDeleted`, and changes to policies. Setting `IsDeleted` back to false makes a deleted secret readable again.
 
 Restrict write access to the database for this reason.
 
