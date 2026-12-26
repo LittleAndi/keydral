@@ -47,6 +47,7 @@ release/
 *.pem
 *.key
 master-key.txt
+masterkey.txt
 appsettings.*.json
 src/**/logs/
 

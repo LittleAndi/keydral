@@ -14,7 +14,7 @@ There are three supported approaches:
 
 ## Option A: Aspire Orchestration (Recommended)
 
-.NET Aspire automatically orchestrates PostgreSQL, Keycloak, and the Keydral API as managed services, with zero manual configuration. This is the fastest and most integrated way to develop locally.
+.NET Aspire automatically orchestrates PostgreSQL, Keycloak, and the Keydral API as managed services. The only manual step is creating a master key file. This is the fastest and most integrated way to develop locally.
 
 ### Prerequisites
 
@@ -31,22 +31,51 @@ There are three supported approaches:
    cd keydral
    ```
 
-2. Start Aspire orchestration:
+2. Create a master key file. The API encrypts secrets with it. Keep it outside the repository and never commit it.
+
+   macOS / Linux / Git Bash:
+
+   ```bash
+   mkdir -p ~/.keydral
+   (umask 077; set -o noclobber; openssl rand -base64 32 > ~/.keydral/master.key)
+   export Encryption__MasterKeyFilePath="$HOME/.keydral/master.key"
+   ```
+
+   PowerShell 7:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$HOME/.keydral" | Out-Null
+   $key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+   Set-Content -NoClobber "$HOME/.keydral/master.key" $key
+   $env:Encryption__MasterKeyFilePath = "$HOME/.keydral/master.key"
+   ```
+
+   Create the file once, and set the variable in every terminal you start Aspire from. If you lose the key, secrets encrypted with it can't be recovered. The API starts and reports healthy without a key file, but storing or reading a secret then fails.
+
+3. Trust the .NET development certificate (once per machine). The API and Keycloak use it for HTTPS:
+
+   ```bash
+   dotnet dev-certs https --trust
+   ```
+
+4. Start Aspire orchestration:
 
    ```bash
    cd src/Keydral.AppHost
    dotnet run
    ```
 
-3. Wait for services to be ready (30-60 seconds):
-   - **Aspire Dashboard** opens automatically at `http://localhost:15000` (service monitoring)
-   - **Keydral API** available at `http://localhost:5001`
-   - **Keycloak admin console** available at `http://localhost:8080/admin`
+   The Aspire CLI doesn't have to be installed: the first run downloads the matching version from nuget.org. If Aspire picks the wrong container runtime, set `ASPIRE_CONTAINER_RUNTIME` to `podman` or `docker`.
+
+5. Wait for services to be ready (30-60 seconds, longer the first time):
+   - **Aspire Dashboard** at `http://localhost:15023`. Use the login link printed in the terminal.
+   - **Keydral API** at `https://localhost:5001`
+   - **Keycloak admin console** at `https://localhost:8080/admin` (`http://` if the development certificate isn't trusted)
 
 ### What's Included
 
-- PostgreSQL 16 (automatic connection string injection)
-- Keycloak 24 with pre-imported `keydral` realm
+- PostgreSQL 18 (automatic connection string injection)
+- Keycloak 26 with pre-imported `keydral` realm
 - Keydral API with automatic database migrations
 - .NET 10 SDK
 - Service discovery and health checks (via ServiceDefaults)
@@ -56,30 +85,24 @@ There are three supported approaches:
 | Port  | Service          |
 | ----- | ---------------- |
 | 5001  | Keydral API      |
-| 5432  | PostgreSQL       |
 | 8080  | Keycloak         |
-| 15000 | Aspire Dashboard |
+| 15023 | Aspire Dashboard |
+
+PostgreSQL gets a random port, shown in the dashboard.
 
 ### Verify Setup
 
 ```bash
 # Check API health
-curl http://localhost:5001/health
-# Response: {"status":"healthy",...}
-
-# Keycloak admin console (default: admin / admin)
-open http://localhost:8080/admin
-
-# Aspire telemetry dashboard
-open http://localhost:15000
+curl https://localhost:5001/health
+# Response: {"status":"healthy"}
 ```
 
-### Access Swagger UI
+The Keycloak admin user is `admin`. Aspire generates its password: open the `keycloak` resource in the dashboard and look at `KC_BOOTSTRAP_ADMIN_PASSWORD`.
 
-1. Navigate to: `http://localhost:5001/swagger`
-2. Click **Authorize** button
-3. Use Keycloak credentials (from Step 4 below) to get access token
-4. Try API endpoints from the UI
+### Browse the API
+
+Open `https://localhost:5001/scalar/v1` for the interactive API reference. The OpenAPI document is at `https://localhost:5001/openapi/v1.json`.
 
 ### Configure Keycloak (if needed)
 
@@ -95,7 +118,8 @@ If you need to customize the realm, edit [src/Keydral.AppHost/realm/keydral-real
 
 ```bash
 # Press Ctrl+C in the terminal running 'dotnet run'
-# All containers automatically clean up
+# The containers are removed. Data stays in the volumes
+# keydral-postgres-data and keydral-keycloak-data.
 ```
 
 ### Troubleshooting Aspire
@@ -121,7 +145,7 @@ docker ps
 **Keycloak not responding:**
 
 ```bash
-# Keycloak takes 30-60 seconds to start. Check Aspire Dashboard at http://localhost:15000
+# Keycloak takes 30-60 seconds to start. Check the Aspire Dashboard at http://localhost:15023
 # Wait for Keycloak health to show "Healthy"
 ```
 
@@ -384,6 +408,8 @@ dotnet restore
 
 ### Run API Server
 
+Create a master key file first, and point `Encryption__MasterKeyFilePath` at it: see [Generate New Master Key](#generate-new-master-key).
+
 ```bash
 # From Keydral.API directory
 dotnet run
@@ -561,7 +587,7 @@ export KEYCLOAK_ADMIN_PASSWORD=admin
 
 # Keydral API
 export ASPNETCORE_ENVIRONMENT=Development
-export KEYDRAL_MASTERKEY_PATH=/path/to/masterkey.txt
+export Encryption__MasterKeyFilePath=/path/to/master.key
 ```
 
 ---
@@ -715,11 +741,9 @@ docker-compose logs -f keycloak
 ### Generate New Master Key
 
 ```bash
-# Create secure random master key
-openssl rand -base64 32 > masterkey.txt
-
-# Or use CLI to generate
-keydral master-key generate
+# Create a secure random master key outside the repository. Refuses to overwrite an existing key.
+mkdir -p ~/.keydral
+(umask 077; set -o noclobber; openssl rand -base64 32 > ~/.keydral/master.key)
 ```
 
 ---

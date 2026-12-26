@@ -1,4 +1,4 @@
-<Project Sdk="Aspire.AppHost.Sdk/13.1.2">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -6,16 +6,36 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UserSecretsId>keydral-apphost</UserSecretsId>
+    <!-- The one place to set the Aspire version. Keycloak hosting only ships as a preview of the same release. -->
+    <AspireVersion>17.0.2</AspireVersion>
+    <AspireKeycloakVersion>17.0.2-preview.1.26615.6</AspireKeycloakVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="13.3.1" />
-    <PackageReference Include="Aspire.Hosting.Keycloak" Version="13.3.1-preview.1.26261.7" />
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="$(AspireVersion)" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="$(AspireVersion)" />
+    <PackageReference Include="Aspire.Hosting.PostgreSQL" Version="$(AspireVersion)" />
+    <PackageReference Include="Aspire.Hosting.Keycloak" Version="$(AspireKeycloakVersion)" />
+    <!-- Aspire.Hosting pulls in YamlDotNet 18.1.0 (GHSA-r5w3-c3gf-w53h). Remove when Aspire needs 18.1.2 or later. -->
+    <PackageReference Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Keydral.API\Keydral.API.csproj" />
     <ProjectReference Include="..\Keydral.ServiceDefaults\Keydral.ServiceDefaults.csproj" IsAspireProjectResource="false" />
   </ItemGroup>
+
+  <!-- Aspire packages from different releases can build and then fail at startup, so fail the build instead. -->
+  <Target Name="CheckAspireVersions" BeforeTargets="BeforeBuild">
+    <ItemGroup>
+      <_AspirePackage Include="@(PackageReference)" Condition="$([System.String]::Copy('%(Identity)').StartsWith('Aspire.'))" />
+      <_AspirePackage Update="@(_AspirePackage)" ReleaseVersion="$([System.String]::Copy('%(Version)').Split('-')[0])" />
+      <_AspireMismatch Include="@(_AspirePackage)" Condition="'%(ReleaseVersion)' != '$(AspireVersion)'" />
+    </ItemGroup>
+    <!-- Set by Aspire.AppHost.Sdk, or by the Aspire.Hosting.AppHost package when that SDK isn't used. -->
+    <Error Condition="'$(AspireHostingSDKVersion)' != '$(AspireVersion)'"
+           Text="The Aspire SDK version must be $(AspireVersion), but it is '$(AspireHostingSDKVersion)'." />
+    <Error Condition="'@(_AspireMismatch)' != ''"
+           Text="All Aspire packages must be version $(AspireVersion). Different: @(_AspireMismatch->'%(Identity) %(Version)', ', ')" />
+  </Target>
 
 </Project>
