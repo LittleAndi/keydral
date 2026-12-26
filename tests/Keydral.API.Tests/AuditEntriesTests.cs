@@ -39,11 +39,10 @@ public class AuditEntriesTests
     };
 
     private static async Task<SqliteApiFactory> CreateFactoryAsync(
-        bool enforceForeignKeys = false,
         Action<IServiceCollection>? configureServices = null,
         Dictionary<string, string>? settings = null)
     {
-        var factory = new SqliteApiFactory(enforceForeignKeys, configureServices, settings);
+        var factory = new SqliteApiFactory(configureServices, settings);
         await factory.SeedAsync();
         return factory;
     }
@@ -76,7 +75,7 @@ public class AuditEntriesTests
             "create" => ("CREATE", "POST", "/api/secrets", NewSecret, 201),
             "update" => ("UPDATE", "PUT", secret, NewSecret, 200),
             "delete" => ("DELETE", "DELETE", secret, null, 204),
-            "restore" => ("UPDATE", "POST", $"{secret}/restore/1", null, 200),
+            "restore" => ("UPDATE", "POST", $"{secret}/restore/1", null, 501),
             "policy-list" => ("READ", "GET", "/api/policies", null, 200),
             "policy-read" => ("READ", "GET", policy, null, 200),
             "policy-create" => ("CREATE", "POST", "/api/policies", NewPolicy, 201),
@@ -86,15 +85,17 @@ public class AuditEntriesTests
         };
     }
 
-    public static TheoryData<string> SecretOperations => ["read", "versions", "create", "update", "delete", "restore"];
+    public static TheoryData<string> SecretOperations => ["read", "versions", "create", "update", "delete"];
 
     public static TheoryData<string> PolicyOperations =>
         ["policy-list", "policy-read", "policy-create", "policy-update", "policy-delete"];
 
-    public static TheoryData<string> AllOperations => [.. SecretOperations, .. PolicyOperations];
+    public static TheoryData<string> SupportedOperations => [.. SecretOperations, .. PolicyOperations];
+
+    public static TheoryData<string> AllOperations => [.. SupportedOperations, "restore"];
 
     public static TheoryData<string> Changes =>
-        ["create", "update", "delete", "restore", "policy-create", "policy-update", "policy-delete"];
+        ["create", "update", "delete", "policy-create", "policy-update", "policy-delete"];
 
     private static bool IsPolicyOperation(string operation) => operation.StartsWith("policy");
 
@@ -109,7 +110,7 @@ public class AuditEntriesTests
     }
 
     [Theory]
-    [MemberData(nameof(AllOperations))]
+    [MemberData(nameof(SupportedOperations))]
     public async Task Success_HasOneEntryWithUserActionAndResource(string operation)
     {
         using var factory = await CreateFactoryAsync();
@@ -248,7 +249,6 @@ public class AuditEntriesTests
     [InlineData("create", "INSERT ON Secrets", 400)]
     [InlineData("update", "UPDATE ON Secrets", 400)]
     [InlineData("delete", "UPDATE ON Secrets", 500)]
-    [InlineData("restore", "UPDATE ON Secrets", 400)]
     [InlineData("policy-create", "INSERT ON Policies", 400)]
     [InlineData("policy-update", "UPDATE ON Policies", 400)]
     [InlineData("policy-delete", "UPDATE ON Policies", 500)]
@@ -271,20 +271,23 @@ public class AuditEntriesTests
     }
 
     [Theory]
-    [InlineData("create")]
-    [InlineData("update")]
-    public async Task FailedSave_BecauseOfAForeignKey_LeavesOneFailureEntryAndNoChange(string operation)
+    [InlineData(1)]
+    [InlineData(99)]
+    public async Task Restore_ChangesNothingAndHasOneFailedEntry(int version)
     {
-        using var factory = await CreateFactoryAsync(enforceForeignKeys: true);
+        using var factory = await CreateFactoryAsync();
         using var client = CreateWriter(factory);
         var before = await factory.GetStoredStateAsync();
 
-        var (status, _) = await SendAsync(operation, factory, client);
+        var (status, body) = await SqliteApiFactory.SendAsync(client, "POST", $"/api/secrets/app-key/restore/{version}");
         var entry = Assert.Single(await factory.GetEntriesAsync());
 
-        Assert.Equal(HttpStatusCode.BadRequest, status);
+        Assert.Equal(HttpStatusCode.NotImplemented, status);
+        Assert.Contains("Nothing was changed", body);
         Assert.Equal(before, await factory.GetStoredStateAsync());
-        Assert.Equal(("FAILED", (int?)400, "wendy"), (entry.Result, entry.StatusCode, entry.Actor));
+        Assert.Equal(("UPDATE", "FAILED", (int?)501, "wendy"), (entry.Action, entry.Result, entry.StatusCode, entry.Actor));
+        Assert.Contains("restore", entry.Metadata);
+        Assert.Contains("not supported", entry.ErrorMessage);
     }
 
     [Fact]
@@ -431,8 +434,6 @@ public class AuditEntriesTests
     [InlineData("update", "update")]
     [InlineData("update", "delete")]
     [InlineData("delete", "update")]
-    [InlineData("restore", "update")]
-    [InlineData("restore", "delete")]
     [InlineData("policy-update", "policy-update")]
     [InlineData("policy-update", "policy-delete")]
     [InlineData("policy-delete", "policy-update")]
@@ -550,10 +551,10 @@ public class AuditEntriesTests
         var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var encryption = new Mock<IEncryptionService>();
         encryption
-            .Setup(service => service.DecryptAsync(It.IsAny<EncryptedSecret>(), It.IsAny<CancellationToken>()))
+            .Setup(service => service.DecryptAsync(It.IsAny<EncryptedSecret>(), It.IsAny<EncryptionContext>(), It.IsAny<CancellationToken>()))
             .Returns(async () => { started.SetResult(); await disconnected.Task; return "value"; });
         encryption
-            .Setup(service => service.EncryptAsync(NewValue, It.IsAny<CancellationToken>()))
+            .Setup(service => service.EncryptAsync(NewValue, It.IsAny<EncryptionContext>(), It.IsAny<CancellationToken>()))
             .Returns(async () =>
             {
                 started.SetResult();

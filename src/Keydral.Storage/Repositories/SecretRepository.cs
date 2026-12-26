@@ -20,6 +20,52 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     }
 
     /// <summary>
+    /// Add a new secret together with its audit entry, and register its master key if necessary.
+    /// </summary>
+    public override Task<Secret> AddWithAuditAsync(Secret entity, AuditLog auditLog, CancellationToken cancellationToken = default) =>
+        SaveWithMasterKeyAsync(
+            entity.EncryptionKeyId,
+            () => base.AddWithAuditAsync(entity, auditLog, cancellationToken),
+            cancellationToken);
+
+    /// <summary>
+    /// Update a secret together with its audit entry, and register the master key of a new value if necessary.
+    /// </summary>
+    public override Task<Secret> UpdateWithAuditAsync(Secret entity, AuditLog auditLog, CancellationToken cancellationToken = default) =>
+        Context.Entry(entity).Property(secret => secret.EncryptedValue).IsModified
+            ? SaveWithMasterKeyAsync(
+                entity.EncryptionKeyId,
+                () => base.UpdateWithAuditAsync(entity, auditLog, cancellationToken),
+                cancellationToken)
+            : base.UpdateWithAuditAsync(entity, auditLog, cancellationToken);
+
+    /// <summary>
+    /// Save a secret whose master key may not be registered yet. A new registration and the secret are saved
+    /// in one transaction.
+    /// </summary>
+    private async Task<Secret> SaveWithMasterKeyAsync(Guid masterKeyId, Func<Task<Secret>> save, CancellationToken cancellationToken)
+    {
+        if (await Context.EncryptionKeys.AnyAsync(key => key.Id == masterKeyId, cancellationToken))
+            return await save();
+
+        var masterKey = new EncryptionKey { Id = masterKeyId, KeyId = masterKeyId.ToString() };
+        await using var transaction = await Context.Database.BeginTransactionAsync(cancellationToken);
+
+        // Another request, possibly to another API instance, can register the same key at the same time. This
+        // waits until that request has saved or failed, and then does nothing or adds the row.
+        await Context.Database.ExecuteSqlAsync(
+            $"""
+            INSERT INTO "EncryptionKeys" ("Id", "KeyId", "Algorithm", "IsActive", "CreatedAt")
+            VALUES ({masterKey.Id}, {masterKey.KeyId}, {masterKey.Algorithm}, {masterKey.IsActive}, {masterKey.CreatedAt})
+            ON CONFLICT DO NOTHING
+            """,
+            cancellationToken);
+        var saved = await save();
+        await transaction.CommitAsync(cancellationToken);
+        return saved;
+    }
+
+    /// <summary>
     /// Get a secret by name.
     /// </summary>
     public async Task<Secret?> GetByNameAsync(string name, CancellationToken cancellationToken = default)

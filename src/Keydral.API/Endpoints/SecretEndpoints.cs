@@ -25,6 +25,8 @@ public static class SecretEndpoints
     private const string AccessDenied = "Access denied by RBAC policy";
     private const string SecretNotFound = "Secret not found";
     private const string EmptyValue = "Secret value cannot be empty";
+    private const string UnreadableValue = "The stored value cannot be decrypted";
+    private const string RestoreUnavailable = "Restoring earlier versions is not supported yet. Nothing was changed.";
 
     public static void MapSecretEndpoints(this WebApplication app)
     {
@@ -178,7 +180,7 @@ public static class SecretEndpoints
     /// <summary>
     /// Get a specific secret by name.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, NotFound, ForbidHttpResult, UnauthorizedHttpResult>> GetSecret(
+    private static async Task<Results<Ok<SecretResponse>, NotFound, ForbidHttpResult, UnauthorizedHttpResult, ProblemHttpResult>> GetSecret(
         string name,
         HttpContext context,
         ISecretRepository secretRepository,
@@ -224,7 +226,8 @@ public static class SecretEndpoints
                     secret.KeyInitializationVector ?? string.Empty,
                     secret.KeyAuthenticationTag ?? string.Empty,
                     secret.EncryptionKeyId
-                ));
+                ),
+                new EncryptionContext(secret.Id, secret.CurrentVersion));
 
             // Must succeed before the value leaves the API.
             await auditTrail.RecordReadAsync(secret.Id);
@@ -244,6 +247,13 @@ public static class SecretEndpoints
             };
 
             return TypedResults.Ok(response);
+        }
+        catch (SecretDecryptionException ex)
+        {
+            // The reason is for administrators only.
+            logger.LogError(ex, "Cannot decrypt secret {Name}: {Reason}", name, ex.Message);
+            auditTrail.FailureReason = UnreadableValue;
+            return TypedResults.Problem(statusCode: StatusCodes.Status500InternalServerError, title: UnreadableValue);
         }
         catch (Exception ex)
         {
@@ -297,11 +307,15 @@ public static class SecretEndpoints
             }
 
             // Encrypt the secret
-            var encryptedSecret = await encryptionService.EncryptAsync(request.Value);
+            var secretId = Guid.NewGuid();
+            const int firstVersion = 1;
+            var encryptedSecret = await encryptionService.EncryptAsync(
+                request.Value, new EncryptionContext(secretId, firstVersion));
 
             // Create database record
             var secret = new Storage.Entities.Secret
             {
+                Id = secretId,
                 Name = tempName,
                 Description = request.Description,
                 EncryptedValue = encryptedSecret.EncryptedData,
@@ -311,7 +325,7 @@ public static class SecretEndpoints
                 EncryptedDataKey = encryptedSecret.EncryptedDataKey,
                 KeyInitializationVector = encryptedSecret.KeyInitializationVector,
                 KeyAuthenticationTag = encryptedSecret.KeyAuthenticationTag,
-                CurrentVersion = 1,
+                CurrentVersion = firstVersion,
                 CreatedAt = DateTime.UtcNow,
                 UpdatedAt = DateTime.UtcNow,
                 CreatedBy = userContext.Username,
@@ -394,7 +408,9 @@ public static class SecretEndpoints
             }
 
             // Encrypt the new value
-            var encryptedSecret = await encryptionService.EncryptAsync(request.Value);
+            var newVersion = secret.CurrentVersion + 1;
+            var encryptedSecret = await encryptionService.EncryptAsync(
+                request.Value, new EncryptionContext(secret.Id, newVersion));
 
             // Update secret
             secret.EncryptedValue = encryptedSecret.EncryptedData;
@@ -404,7 +420,7 @@ public static class SecretEndpoints
             secret.EncryptedDataKey = encryptedSecret.EncryptedDataKey;
             secret.KeyInitializationVector = encryptedSecret.KeyInitializationVector;
             secret.KeyAuthenticationTag = encryptedSecret.KeyAuthenticationTag;
-            secret.CurrentVersion += 1;
+            secret.CurrentVersion = newVersion;
             secret.UpdatedAt = DateTime.UtcNow;
             secret.Description = request.Description ?? secret.Description;
             secret.Tags = request.Tags ?? secret.Tags;
@@ -559,14 +575,14 @@ public static class SecretEndpoints
     }
 
     /// <summary>
-    /// Restore a secret to a previous version.
+    /// Restore a secret to a previous version. Not supported yet: earlier values are not stored, and the
+    /// stored value belongs to the current version number only.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> RestoreSecretVersion(
+    private static async Task<Results<NotFound, ForbidHttpResult, UnauthorizedHttpResult, ProblemHttpResult>> RestoreSecretVersion(
         string name,
         int version,
         HttpContext context,
         ISecretRepository secretRepository,
-        IEncryptionService encryptionService,
         IRbacPolicyEngine policyEngine,
         AuditTrail auditTrail,
         ILogger<Program> logger)
@@ -597,48 +613,16 @@ public static class SecretEndpoints
                 return TypedResults.NotFound();
             }
 
-            var targetVersion = await secretRepository.GetSecretVersionAsync(secret.Id, version);
-            if (targetVersion == null)
-            {
-                auditTrail.FailureReason = "Version not found";
-                return TypedResults.BadRequest($"Version {version} not found");
-            }
-
-            // Note: In a real implementation, you'd restore the encrypted value from the version
-            // For now, we just update the version reference
-            secret.CurrentVersion = version;
-            secret.UpdatedAt = DateTime.UtcNow;
-
-            await auditTrail.SaveChangeAsync(
-                StatusCodes.Status200OK,
-                entry => secretRepository.UpdateWithAuditAsync(secret, entry),
-                secret.Id);
-
-            var response = new SecretResponse
-            {
-                Id = secret.Id,
-                Name = secret.Name,
-                Description = secret.Description,
-                Version = secret.CurrentVersion,
-                CreatedAt = secret.CreatedAt,
-                UpdatedAt = secret.UpdatedAt,
-                CreatedBy = secret.CreatedBy,
-                IsDeleted = secret.IsDeleted,
-                Tags = secret.Tags
-            };
-
-            return TypedResults.Ok(response);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
-            return TypedResults.Conflict(AuditTrail.ConcurrentChange);
+            auditTrail.FailureReason = RestoreUnavailable;
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status501NotImplemented,
+                title: "Restore is not supported",
+                detail: RestoreUnavailable);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error restoring secret {Name} to version {Version}", name, version);
-            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to restore version");
-            return TypedResults.BadRequest("Failed to restore version");
+            throw;
         }
     }
 

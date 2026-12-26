@@ -1,26 +1,21 @@
 namespace Keydral.Storage.Entities;
 
 /// <summary>
-/// Represents an encryption key in the envelope encryption model.
-/// Stores the encrypted data key (encrypted with the master key).
+/// Represents a master key that has encrypted the data key of at least one secret.
+/// Holds identifiers and metadata only. Key material is never stored here: the master key stays with its
+/// provider, and each encrypted data key is stored with its secret.
 /// </summary>
 public class EncryptionKey
 {
     /// <summary>
-    /// Unique identifier for this data key.
+    /// Identifier of the master key, derived from the key itself (see MasterKeyId in Keydral.Encryption).
     /// </summary>
-    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid Id { get; set; }
 
     /// <summary>
-    /// Key ID/alias for organizational use (e.g., "primary-2026-q1").
+    /// Name for organizational use (e.g., "primary-2026-q1"). Is the ID until somebody changes it.
     /// </summary>
     public string KeyId { get; set; } = string.Empty;
-
-    /// <summary>
-    /// The data key itself, encrypted with the master key.
-    /// Format: Base64-encoded encrypted bytes.
-    /// </summary>
-    public string EncryptedDataKey { get; set; } = string.Empty;
 
     /// <summary>
     /// Encryption algorithm used (e.g., "AES-256-GCM").
@@ -28,17 +23,12 @@ public class EncryptionKey
     public string Algorithm { get; set; } = "AES-256-GCM";
 
     /// <summary>
-    /// Initialization vector (IV) for decryption (Base64-encoded).
-    /// </summary>
-    public string? InitializationVector { get; set; }
-
-    /// <summary>
-    /// Flag indicating if this key is currently active for new encryptions.
+    /// Reserved for key rotation. Does not say which key the API uses.
     /// </summary>
     public bool IsActive { get; set; } = true;
 
     /// <summary>
-    /// Timestamp when this encryption key was created.
+    /// Timestamp when this key was first used to store a secret.
     /// </summary>
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 

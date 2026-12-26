@@ -13,6 +13,14 @@ internal class TestMasterKeyProvider : IMasterKeyProvider
     public string Algorithm => "AES-256-GCM";
     public int KeySizeInBits => 256;
 
+    /// <summary>
+    /// Use another key, made of one repeated byte.
+    /// </summary>
+    public TestMasterKeyProvider(byte fill)
+    {
+        _masterKey = Enumerable.Repeat(fill, 32).ToArray();
+    }
+
     public TestMasterKeyProvider()
     {
         // Fixed test key (256 bits / 32 bytes) - NOT FOR PRODUCTION
@@ -28,11 +36,6 @@ internal class TestMasterKeyProvider : IMasterKeyProvider
     public Task<byte[]> GetMasterKeyAsync(CancellationToken cancellationToken = default)
     {
         return Task.FromResult(_masterKey);
-    }
-
-    public Task<string> GetMasterKeyIdAsync(CancellationToken cancellationToken = default)
-    {
-        return Task.FromResult("test-key");
     }
 
     public Task<bool> IsMasterKeyAvailableAsync(CancellationToken cancellationToken = default)

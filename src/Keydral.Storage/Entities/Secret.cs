@@ -48,7 +48,7 @@ public class Secret
     public string? KeyAuthenticationTag { get; set; }
 
     /// <summary>
-    /// Reference to the data key used to encrypt this secret.
+    /// Reference to the master key that encrypted the data key of this secret.
     /// </summary>
     public Guid EncryptionKeyId { get; set; }
 

@@ -38,11 +38,12 @@ public class PolicyEnforcementTests
     {
         var factory = new KeydralApiFactory { UseRealPolicyEngine = true };
         var encryption = factory.Services.GetRequiredService<IEncryptionService>();
-        var encrypted = await encryption.EncryptAsync("value");
+        var secretId = Guid.NewGuid();
+        var encrypted = await encryption.EncryptAsync("value", new EncryptionContext(secretId, 1));
         var secrets = new[] { "db-password", "api-key" }
             .Select(name => new Secret
             {
-                Id = Guid.NewGuid(),
+                Id = name == "db-password" ? secretId : Guid.NewGuid(),
                 Name = name,
                 EncryptedValue = encrypted.EncryptedData,
                 EncryptedDataKey = encrypted.EncryptedDataKey,
@@ -73,9 +74,6 @@ public class PolicyEnforcementTests
         factory.MockSecretRepository
             .Setup(repository => repository.GetSecretVersionsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([new SecretVersion { VersionNumber = 1 }]);
-        factory.MockSecretRepository
-            .Setup(repository => repository.GetSecretVersionAsync(It.IsAny<Guid>(), 1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new SecretVersion { VersionNumber = 1 });
 
         return factory;
     }
@@ -118,7 +116,7 @@ public class PolicyEnforcementTests
         {
             ("GET", "/api/secrets/db-password", HttpStatusCode.OK),
             ("PUT", "/api/secrets/db-password", HttpStatusCode.OK),
-            ("POST", "/api/secrets/db-password/restore/1", HttpStatusCode.OK),
+            ("POST", "/api/secrets/db-password/restore/1", HttpStatusCode.NotImplemented),
             ("POST", "/api/secrets", HttpStatusCode.Created),
             ("DELETE", "/api/secrets/db-password", HttpStatusCode.NoContent)
         })

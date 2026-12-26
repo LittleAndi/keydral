@@ -1,6 +1,4 @@
 using System.Collections.Concurrent;
-using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Data.Sqlite;
@@ -8,11 +6,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 using Keydral.Encryption;
-using Keydral.Storage;
 using Keydral.Storage.Entities;
-using Keydral.Storage.Repositories;
 
 namespace Keydral.API.Tests;
 
@@ -21,7 +16,7 @@ namespace Keydral.API.Tests;
 /// mocked repositories, this shows which changes and audit entries are really stored, also when the
 /// database rejects some of them. No infrastructure is needed.
 /// </summary>
-public sealed class SqliteApiFactory : KeydralApiFactory
+public sealed class SqliteApiFactory : DatabaseApiFactory
 {
     public const string SecretName = "app-key";
     public const string SecretValue = "stored-plaintext-5d1c";
@@ -32,20 +27,15 @@ public sealed class SqliteApiFactory : KeydralApiFactory
     private readonly Dictionary<string, string> _settings;
     private readonly SaveObserver _saves = new();
 
-    /// <param name="enforceForeignKeys">
-    /// Creating and updating secrets breaks a foreign key, so those changes fail when keys are enforced.
-    /// </param>
     /// <param name="configureServices">Replaces more services</param>
     /// <param name="settings">Configuration to override</param>
     public SqliteApiFactory(
-        bool enforceForeignKeys = false,
         Action<IServiceCollection>? configureServices = null,
         Dictionary<string, string>? settings = null)
     {
-        UseRealPolicyEngine = true;
         _configureServices = configureServices;
         _settings = settings ?? [];
-        _connectionString = $"Data Source=audit-{Guid.NewGuid():N};Mode=Memory;Cache=Shared;Foreign Keys={enforceForeignKeys}";
+        _connectionString = $"Data Source=audit-{Guid.NewGuid():N};Mode=Memory;Cache=Shared;Foreign Keys=True";
         _keepAlive = new SqliteConnection(_connectionString);
         _keepAlive.Open();
         using var context = CreateContext();
@@ -90,20 +80,8 @@ public sealed class SqliteApiFactory : KeydralApiFactory
             builder.UseSetting(key, value);
 
         base.ConfigureWebHost(builder);
-        builder.ConfigureServices(services =>
-        {
-            services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
-            services.RemoveAll<IDbContextOptionsConfiguration<ApplicationDbContext>>();
-            services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(_connectionString).AddInterceptors(_saves));
-
-            services.RemoveAll<ISecretRepository>();
-            services.RemoveAll<IPolicyRepository>();
-            services.RemoveAll<IAuditLogRepository>();
-            services.AddScoped<ISecretRepository, SecretRepository>();
-            services.AddScoped<IPolicyRepository, PolicyRepository>();
-            services.AddScoped<IAuditLogRepository, AuditLogRepository>();
-            _configureServices?.Invoke(services);
-        });
+        if (_configureServices != null)
+            builder.ConfigureServices(_configureServices);
     }
 
     protected override void Dispose(bool disposing)
@@ -113,8 +91,9 @@ public sealed class SqliteApiFactory : KeydralApiFactory
             _keepAlive.Dispose();
     }
 
-    public ApplicationDbContext CreateContext() =>
-        new(new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(_connectionString).Options);
+    protected override void UseDatabase(DbContextOptionsBuilder options) => options.UseSqlite(_connectionString);
+
+    protected override IEnumerable<IInterceptor> Interceptors => [_saves];
 
     /// <summary>
     /// Store one secret with one version, a policy that lets the role secret-writer use every secret,
@@ -122,15 +101,15 @@ public sealed class SqliteApiFactory : KeydralApiFactory
     /// </summary>
     public async Task SeedAsync()
     {
-        var encrypted = await Services.GetRequiredService<IEncryptionService>().EncryptAsync(SecretValue);
+        const int version = 3;
+        var encrypted = await Services.GetRequiredService<IEncryptionService>()
+            .EncryptAsync(SecretValue, new EncryptionContext(SecretId, version));
 
         await using var context = CreateContext();
         context.EncryptionKeys.Add(new EncryptionKey
         {
             Id = encrypted.EncryptionKeyId,
-            KeyId = "test-key",
-            EncryptedDataKey = "unused",
-            Algorithm = "AES-256-GCM"
+            KeyId = "test-key"
         });
         context.Secrets.Add(new Secret
         {
@@ -143,7 +122,7 @@ public sealed class SqliteApiFactory : KeydralApiFactory
             KeyInitializationVector = encrypted.KeyInitializationVector,
             KeyAuthenticationTag = encrypted.KeyAuthenticationTag,
             EncryptionKeyId = encrypted.EncryptionKeyId,
-            CurrentVersion = 3
+            CurrentVersion = version
         });
         context.SecretVersions.Add(new SecretVersion
         {
@@ -153,14 +132,7 @@ public sealed class SqliteApiFactory : KeydralApiFactory
             EncryptionKeyId = encrypted.EncryptionKeyId
         });
         context.Policies.Add(StoredPolicy);
-        context.Policies.Add(new Policy
-        {
-            Name = "writers",
-            Principal = "role:secret-writer",
-            ResourcePattern = "/secrets/**",
-            Effect = "Allow",
-            Actions = "secrets:*"
-        });
+        context.Policies.Add(NewWriterPolicy());
         await context.SaveChangesAsync();
     }
 
@@ -179,12 +151,6 @@ public sealed class SqliteApiFactory : KeydralApiFactory
 
     public Task StopRejectingAsync() => ExecuteSqlAsync("DROP TRIGGER reject");
 
-    public async Task<List<AuditLog>> GetEntriesAsync()
-    {
-        await using var context = CreateContext();
-        return await context.AuditLogs.AsNoTracking().OrderBy(entry => entry.Timestamp).ToListAsync();
-    }
-
     /// <summary>
     /// Everything a request could have changed, for comparing before and after.
     /// </summary>
@@ -194,29 +160,9 @@ public sealed class SqliteApiFactory : KeydralApiFactory
         return JsonSerializer.Serialize(new
         {
             Secrets = await context.Secrets.AsNoTracking().OrderBy(secret => secret.Id).ToListAsync(),
-            Policies = await context.Policies.AsNoTracking().OrderBy(policy => policy.Id).ToListAsync()
+            Policies = await context.Policies.AsNoTracking().OrderBy(policy => policy.Id).ToListAsync(),
+            MasterKeys = await context.EncryptionKeys.AsNoTracking().OrderBy(key => key.Id).ToListAsync()
         });
-    }
-
-    /// <summary>
-    /// Send a request. An unhandled exception, which TestServer passes on to the client, counts as status 500.
-    /// </summary>
-    public static async Task<(HttpStatusCode Status, string Body)> SendAsync(
-        HttpClient client, string method, string path, object? body = null)
-    {
-        using var request = new HttpRequestMessage(new HttpMethod(method), path);
-        if (body != null)
-            request.Content = JsonContent.Create(body);
-
-        try
-        {
-            using var response = await client.SendAsync(request);
-            return (response.StatusCode, await response.Content.ReadAsStringAsync());
-        }
-        catch (Exception ex) when (ex is not (HttpRequestException or OperationCanceledException))
-        {
-            return (HttpStatusCode.InternalServerError, string.Empty);
-        }
     }
 
     private sealed class SaveObserver : SaveChangesInterceptor

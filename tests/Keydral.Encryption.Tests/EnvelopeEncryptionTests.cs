@@ -12,6 +12,8 @@ namespace Keydral.Encryption.Tests;
 /// </summary>
 public class EnvelopeEncryptionTests
 {
+    private static readonly EncryptionContext Context = new(Guid.Parse("00112233-4455-6677-8899-aabbccddeeff"), 7);
+
     private readonly IMasterKeyProvider _masterKeyProvider;
     private readonly IEncryptionService _encryptionService;
 
@@ -29,7 +31,7 @@ public class EnvelopeEncryptionTests
         var plaintext = "my-secret-password-123";
 
         // Act
-        var encrypted = await _encryptionService.EncryptAsync(plaintext);
+        var encrypted = await _encryptionService.EncryptAsync(plaintext, Context);
 
         // Assert
         Assert.NotNull(encrypted);
@@ -42,10 +44,10 @@ public class EnvelopeEncryptionTests
     {
         // Arrange
         var plaintext = "my-secret-password-123";
-        var encrypted = await _encryptionService.EncryptAsync(plaintext);
+        var encrypted = await _encryptionService.EncryptAsync(plaintext, Context);
 
         // Act
-        var decrypted = await _encryptionService.DecryptAsync(encrypted);
+        var decrypted = await _encryptionService.DecryptAsync(encrypted, Context);
 
         // Assert
         Assert.Equal(plaintext, decrypted);
@@ -61,48 +63,17 @@ public class EnvelopeEncryptionTests
             "api-key-with-special-chars-!@#$%",
             "🔐 emoji password 🔑",
             "s",  // Single character
-            "very long secret " + new string('x', 1000)
+            "very long secret " + new string('x', 1000),
+            string.Concat(Enumerable.Repeat("långt värde 秘密 🔐\n", 50_000))
         };
 
         // Act & Assert
         foreach (var secret in secrets)
         {
-            var encrypted = await _encryptionService.EncryptAsync(secret);
-            var decrypted = await _encryptionService.DecryptAsync(encrypted);
+            var encrypted = await _encryptionService.EncryptAsync(secret, Context);
+            var decrypted = await _encryptionService.DecryptAsync(encrypted, Context);
             Assert.Equal(secret, decrypted);
         }
-    }
-
-    [Fact]
-    public async Task GenerateDataEncryptionKey_ShouldCreateValidKey()
-    {
-        // Act
-        var dek = await _encryptionService.GenerateDataEncryptionKeyAsync();
-
-        // Assert
-        Assert.NotNull(dek);
-        Assert.NotEmpty(dek.KeyBytes);
-        Assert.NotEmpty(dek.EncryptedKeyBytes);
-        Assert.NotEmpty(dek.InitializationVector);
-        Assert.NotEmpty(dek.AuthenticationTag);
-        Assert.NotEqual(Guid.Empty, dek.KeyId);
-    }
-
-    [Fact]
-    public async Task DecryptDataEncryptionKey_ShouldRecoverOriginalKey()
-    {
-        // Arrange
-        var originalDek = await _encryptionService.GenerateDataEncryptionKeyAsync();
-        var encryptedKeyBytes = originalDek.EncryptedKeyBytes;
-        var iv = originalDek.InitializationVector;
-        var authTag = originalDek.AuthenticationTag;
-
-        // Act
-        var decryptedDek = await _encryptionService.DecryptDataEncryptionKeyAsync(encryptedKeyBytes, iv, authTag);
-
-        // Assert
-        Assert.NotNull(decryptedDek);
-        Assert.Equal(originalDek.KeyBytes, decryptedDek.KeyBytes);
     }
 
     [Fact]
@@ -112,12 +83,12 @@ public class EnvelopeEncryptionTests
         var plaintext = "same-secret";
 
         // Act
-        var encrypted1 = await _encryptionService.EncryptAsync(plaintext);
+        var encrypted1 = await _encryptionService.EncryptAsync(plaintext, Context);
         var key1 = encrypted1.EncryptedDataKey;
         var iv1 = encrypted1.KeyInitializationVector;
         var tag1 = encrypted1.KeyAuthenticationTag;
 
-        var encrypted2 = await _encryptionService.EncryptAsync(plaintext);
+        var encrypted2 = await _encryptionService.EncryptAsync(plaintext, Context);
         var key2 = encrypted2.EncryptedDataKey;
         var iv2 = encrypted2.KeyInitializationVector;
         var tag2 = encrypted2.KeyAuthenticationTag;
@@ -131,10 +102,10 @@ public class EnvelopeEncryptionTests
         Assert.NotEqual(tag1, tag2);
 
         // But both should decrypt to the same plaintext
-        var decrypted1 = await _encryptionService.DecryptAsync(encrypted1);
+        var decrypted1 = await _encryptionService.DecryptAsync(encrypted1, Context);
         Assert.Equal(plaintext, decrypted1);
 
-        var decrypted2 = await _encryptionService.DecryptAsync(encrypted2);
+        var decrypted2 = await _encryptionService.DecryptAsync(encrypted2, Context);
         Assert.Equal(plaintext, decrypted2);
     }
 
@@ -142,16 +113,184 @@ public class EnvelopeEncryptionTests
     public async Task EncryptAsyncWithNullOrEmptySecret_ShouldThrow()
     {
         // Act & Assert
-        await Assert.ThrowsAsync<ArgumentException>(() => _encryptionService.EncryptAsync(null!));
-        await Assert.ThrowsAsync<ArgumentException>(() => _encryptionService.EncryptAsync(""));
+        await Assert.ThrowsAsync<ArgumentException>(() => _encryptionService.EncryptAsync(null!, Context));
+        await Assert.ThrowsAsync<ArgumentException>(() => _encryptionService.EncryptAsync("", Context));
     }
 
     [Fact]
     public async Task DecryptAsyncWithNullSecret_ShouldThrow()
     {
         // Act & Assert
-        await Assert.ThrowsAsync<ArgumentNullException>(() => _encryptionService.DecryptAsync(null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => _encryptionService.DecryptAsync(null!, Context));
     }
+
+    [Fact]
+    public async Task MissingContext_ShouldThrow()
+    {
+        var encrypted = await _encryptionService.EncryptAsync("value", Context);
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => _encryptionService.EncryptAsync("value", null!));
+        await Assert.ThrowsAsync<ArgumentNullException>(() => _encryptionService.DecryptAsync(encrypted, null!));
+        Assert.Throws<ArgumentException>(() => new EncryptionContext(Guid.Empty, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EncryptionContext(Guid.NewGuid(), 0));
+    }
+
+    /// <summary>
+    /// The value was encrypted by another implementation. Stored values can no longer be read if this fails.
+    /// </summary>
+    [Fact]
+    public async Task Decrypt_ReadsTheStoredFormat()
+    {
+        var stored = new EncryptedSecret(
+            encryptedData: "C2dN3kgsnf+IOscruWKOICji",
+            encryptedDataKey: "V+LHFkygTkH8fU0zNEp89/tfveiltiDry+I916E0wA4=",
+            initializationVector: "AgICAgICAgICAgIC",
+            authenticationTag: "Wp2Yjc6xjUDAbGPOB/nx1g==",
+            keyInitializationVector: "AQEBAQEBAQEBAQEB",
+            keyAuthenticationTag: "IdcSgfNbdf9+Y/lzB6x/kA==",
+            encryptionKeyId: Guid.Parse("ca2a2584-c964-163e-d49c-f2a58d210dd3"));
+
+        Assert.Equal("fixed value åäö", await _encryptionService.DecryptAsync(stored, Context));
+    }
+
+    [Fact]
+    public async Task Decrypt_ForAnotherSecretOrVersion_Fails()
+    {
+        var encrypted = await _encryptionService.EncryptAsync("value", Context);
+
+        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Guid.NewGuid(), Context.Version));
+        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Context.SecretId, Context.Version + 1));
+        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Context.SecretId, Context.Version - 1));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Decrypt_WithFieldsOfAnotherSecret_Fails(bool value, bool dataKey)
+    {
+        var own = await _encryptionService.EncryptAsync("value", Context);
+        var other = await _encryptionService.EncryptAsync("value", new EncryptionContext(Guid.NewGuid(), Context.Version));
+
+        var mixed = Combine(value ? other : own, dataKey ? other : own);
+
+        await AssertCannotDecryptAsync(mixed, Context);
+        Assert.Equal("value", await _encryptionService.DecryptAsync(Combine(own, own), Context));
+    }
+
+    [Fact]
+    public async Task Decrypt_WithTheValueAsDataKey_Fails()
+    {
+        // 32 characters, as long as a data key.
+        var own = await _encryptionService.EncryptAsync(new string('k', 32), Context);
+        var swapped = new EncryptedSecret(
+            own.EncryptedDataKey, own.EncryptedData, own.KeyInitializationVector, own.KeyAuthenticationTag,
+            own.InitializationVector, own.AuthenticationTag, own.EncryptionKeyId);
+
+        await AssertCannotDecryptAsync(swapped, Context);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("AAAA")]
+    [InlineData("not base64")]
+    public async Task Decrypt_DamagedFields_Fails(string damaged)
+    {
+        var encrypted = await _encryptionService.EncryptAsync("value", Context);
+        var changes = new Action<EncryptedSecret>[]
+        {
+            secret => secret.EncryptedData = damaged,
+            secret => secret.EncryptedDataKey = damaged,
+            secret => secret.InitializationVector = damaged,
+            secret => secret.AuthenticationTag = damaged,
+            secret => secret.KeyInitializationVector = damaged,
+            secret => secret.KeyAuthenticationTag = damaged
+        };
+
+        foreach (var change in changes)
+        {
+            var copy = Combine(encrypted, encrypted);
+            change(copy);
+            await AssertCannotDecryptAsync(copy, Context);
+        }
+    }
+
+    [Fact]
+    public async Task Decrypt_WithAnotherMasterKey_NamesBothKeys()
+    {
+        var otherKey = Enumerable.Repeat((byte)0x42, 32).ToArray();
+        var encrypted = await _encryptionService.EncryptAsync("value", Context);
+        var service = new EnvelopeEncryptionService(new TestMasterKeyProvider(otherKey), new EncryptionOptions());
+
+        var exception = await Assert.ThrowsAsync<SecretDecryptionException>(() => service.DecryptAsync(encrypted, Context));
+        Assert.Contains(encrypted.EncryptionKeyId.ToString(), exception.Message);
+        Assert.Contains(MasterKeyId.Derive(otherKey).ToString(), exception.Message);
+
+        // Claiming that the value was encrypted with the other key does not help either.
+        encrypted.EncryptionKeyId = MasterKeyId.Derive(otherKey);
+        await Assert.ThrowsAsync<SecretDecryptionException>(() => service.DecryptAsync(encrypted, Context));
+    }
+
+    [Fact]
+    public async Task MasterKeyId_DependsOnTheKeyOnly()
+    {
+        var key = await _masterKeyProvider.GetMasterKeyAsync();
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(path, Convert.ToBase64String(key));
+            var file = new FileBasedMasterKeyProvider(path);
+            var first = MasterKeyId.Derive(await file.GetMasterKeyAsync());
+            var kubernetes = MasterKeyId.Derive(await new KubernetesSecretMasterKeyProvider(path).GetMasterKeyAsync());
+            await File.WriteAllTextAsync(path, "0x" + Convert.ToHexString(key));
+            var hex = MasterKeyId.Derive(await new FileBasedMasterKeyProvider(path).GetMasterKeyAsync());
+            key = [.. key];
+            key[31] ^= 1;
+            await File.WriteAllTextAsync(path, Convert.ToBase64String(key));
+            var replaced = MasterKeyId.Derive(await new FileBasedMasterKeyProvider(path).GetMasterKeyAsync());
+
+            Assert.Equal(Guid.Parse("ca2a2584-c964-163e-d49c-f2a58d210dd3"), first);
+            Assert.Equal((first, first), (kubernetes, hex));
+            Assert.NotEqual(first, replaced);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task ClearCache_WipesTheMasterKey()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(path, Convert.ToBase64String(await _masterKeyProvider.GetMasterKeyAsync()));
+            var file = new FileBasedMasterKeyProvider(path);
+            var kubernetes = new KubernetesSecretMasterKeyProvider(path);
+            var keys = new[] { await file.GetMasterKeyAsync(), await kubernetes.GetMasterKeyAsync() };
+
+            file.ClearCache();
+            kubernetes.ClearCache();
+
+            Assert.All(keys, key => Assert.All(key, value => Assert.Equal(0, value)));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private async Task AssertCannotDecryptAsync(EncryptedSecret encrypted, EncryptionContext context)
+    {
+        var exception = await Assert.ThrowsAsync<SecretDecryptionException>(
+            () => _encryptionService.DecryptAsync(encrypted, context));
+        Assert.Contains(context.SecretId.ToString(), exception.Message);
+    }
+
+    private static EncryptedSecret Combine(EncryptedSecret value, EncryptedSecret dataKey) => new(
+        value.EncryptedData, dataKey.EncryptedDataKey, value.InitializationVector, value.AuthenticationTag,
+        dataKey.KeyInitializationVector, dataKey.KeyAuthenticationTag, dataKey.EncryptionKeyId);
 
     [Fact]
     public void Constructor_WithUnsupportedAlgorithm_ShouldThrowInvalidOperationException()
@@ -195,8 +334,8 @@ public class EnvelopeEncryptionTests
         var plaintext = "secret-no-secure-wipe";
 
         // Act
-        var encrypted = await service.EncryptAsync(plaintext);
-        var decrypted = await service.DecryptAsync(encrypted);
+        var encrypted = await service.EncryptAsync(plaintext, Context);
+        var decrypted = await service.DecryptAsync(encrypted, Context);
 
         // Assert
         Assert.Equal(plaintext, decrypted);
@@ -214,6 +353,11 @@ public class TestMasterKeyProvider : IMasterKeyProvider
     public string Algorithm => "AES-256-GCM";
     public int KeySizeInBits => 256;
 
+    public TestMasterKeyProvider(byte[] masterKey)
+    {
+        _masterKey = masterKey;
+    }
+
     public TestMasterKeyProvider()
     {
         // Fixed test key (256 bits / 32 bytes) - DO NOT USE IN PRODUCTION
@@ -229,11 +373,6 @@ public class TestMasterKeyProvider : IMasterKeyProvider
     public Task<byte[]> GetMasterKeyAsync(CancellationToken cancellationToken = default)
     {
         return Task.FromResult(_masterKey);
-    }
-
-    public Task<string> GetMasterKeyIdAsync(CancellationToken cancellationToken = default)
-    {
-        return Task.FromResult("test-key");
     }
 
     public Task<bool> IsMasterKeyAvailableAsync(CancellationToken cancellationToken = default)

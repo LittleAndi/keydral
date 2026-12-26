@@ -37,7 +37,7 @@ public class EncryptedSecret
     public string KeyAuthenticationTag { get; set; }
 
     /// <summary>
-    /// The ID of the data encryption key used.
+    /// The ID of the master key that encrypted the data key, see <see cref="MasterKeyId"/>.
     /// </summary>
     public Guid EncryptionKeyId { get; set; }
 

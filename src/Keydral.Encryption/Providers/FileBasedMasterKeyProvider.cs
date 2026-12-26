@@ -19,9 +19,7 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
 {
     private readonly string _keyFilePath;
     private byte[]? _cachedKey;
-    private string? _keyId;
     private const int MasterKeySize = 32; // 256-bit key
-    private const string DefaultKeyId = "file-based-key";
 
     public string Algorithm => "AES-256-GCM";
     public int KeySizeInBits => MasterKeySize * 8; // 256 bits
@@ -78,6 +76,7 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
 
             if (keyBytes.Length != MasterKeySize)
             {
+                CryptographicOperations.ZeroMemory(keyBytes);
                 throw new InvalidOperationException(
                     $"Master key must be {MasterKeySize} bytes ({KeySizeInBits} bits), but got {keyBytes.Length} bytes");
             }
@@ -91,15 +90,6 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
             throw new InvalidOperationException(
                 $"Failed to read master key from file: {_keyFilePath}", ex);
         }
-    }
-
-    /// <summary>
-    /// Get the master key identifier.
-    /// </summary>
-    public Task<string> GetMasterKeyIdAsync(CancellationToken cancellationToken = default)
-    {
-        _keyId ??= DefaultKeyId;
-        return Task.FromResult(_keyId);
     }
 
     /// <summary>
@@ -148,6 +138,7 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
 
         // Save as base64
         var keyContent = Convert.ToBase64String(keyBytes);
+        CryptographicOperations.ZeroMemory(keyBytes);
 
         // Write with restricted permissions
         await File.WriteAllTextAsync(keyFilePath, keyContent);
@@ -174,7 +165,7 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
     {
         if (_cachedKey != null)
         {
-            Array.Clear(_cachedKey, 0, _cachedKey.Length);
+            CryptographicOperations.ZeroMemory(_cachedKey);
             _cachedKey = null;
         }
     }
