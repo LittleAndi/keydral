@@ -36,13 +36,13 @@ try
                 AnsiConsole.MarkupLine("[cyan]Operations:[/]");
                 AnsiConsole.MarkupLine("  [green]list[/]                    List all accessible secrets");
                 AnsiConsole.MarkupLine("  [green]get <name>[/]              Get secret value");
-                AnsiConsole.MarkupLine("  [green]set <name> <value>[/]     Set/update secret");
+                AnsiConsole.MarkupLine("  [green]set <name> <value>[/]     Create or update secret");
                 AnsiConsole.MarkupLine("  [green]delete <name>[/]           Delete secret");
                 AnsiConsole.MarkupLine("  [green]search [[query]][/]          Search secrets");
                 Environment.Exit(0);
             }
             var secretCmd = new SecretCommand(configManager, commandArgs[0], commandArgs.Skip(1).ToArray());
-            await secretCmd.ExecuteAsync();
+            Environment.ExitCode = await secretCmd.ExecuteAsync();
             break;
 
         case "audit":
@@ -103,7 +103,7 @@ void ShowHelp()
     Console.WriteLine("Secret Operations:");
     Console.WriteLine("  keydral secret list                  List secrets");
     Console.WriteLine("  keydral secret get <name>            Get secret");
-    Console.WriteLine("  keydral secret set <name> <value>   Set secret");
+    Console.WriteLine("  keydral secret set <name> <value>   Create or update secret");
     Console.WriteLine("  keydral secret delete <name>         Delete secret");
     Console.WriteLine("  keydral secret search [query]        Search secrets");
     Console.WriteLine("");

@@ -166,23 +166,9 @@ public class SecretsApiClient
     /// <summary>
     /// Get a secret by name.
     /// </summary>
-    public async Task<SecretDto?> GetSecretAsync(string name)
-    {
-        try
-        {
-            var response = await _httpClient.GetAsync($"{_apiUrl}/api/secrets/{Uri.EscapeDataString(name)}");
-            ThrowOnRedirect(response);
-            if (!response.IsSuccessStatusCode)
-                return null;
-
-            return await System.Text.Json.JsonSerializer.DeserializeAsync<SecretDto>(
-                await response.Content.ReadAsStreamAsync());
-        }
-        catch (Exception ex) when (ex is not InvalidOperationException)
-        {
-            return null;
-        }
-    }
+    /// <exception cref="InvalidOperationException">The request failed. The message tells the user why.</exception>
+    public Task<SecretDto> GetSecretAsync(string name) =>
+        SendAsync<SecretDto>(HttpMethod.Get, new SecretRequest("read", name, IsChange: false));
 
     /// <summary>
     /// List all accessible secrets, following every page.
@@ -250,71 +236,90 @@ public class SecretsApiClient
     /// <summary>
     /// Create or update a secret.
     /// </summary>
-    public async Task<SecretDto?> SetSecretAsync(string name, string value, string? description = null, Dictionary<string, string>? tags = null)
+    /// <exception cref="InvalidOperationException">The request failed. The message tells the user why.</exception>
+    public Task<SecretDto> SetSecretAsync(string name, string value, string? description = null, Dictionary<string, string>? tags = null)
     {
-        try
-        {
-            var request = new { value, description, tags };
-            var content = new StringContent(
-                System.Text.Json.JsonSerializer.Serialize(request),
-                System.Text.Encoding.UTF8,
-                "application/json");
+        var content = new StringContent(
+            System.Text.Json.JsonSerializer.Serialize(new { value, description, tags }),
+            System.Text.Encoding.UTF8,
+            "application/json");
 
-            var response = await _httpClient.PutAsync(
-                $"{_apiUrl}/api/secrets/{Uri.EscapeDataString(name)}", content);
-
-            ThrowOnRedirect(response);
-            if (!response.IsSuccessStatusCode)
-                return null;
-
-            return await System.Text.Json.JsonSerializer.DeserializeAsync<SecretDto>(
-                await response.Content.ReadAsStreamAsync());
-        }
-        catch (Exception ex) when (ex is not InvalidOperationException)
-        {
-            return null;
-        }
+        return SendAsync<SecretDto>(
+            HttpMethod.Put, new SecretRequest("store", name, IsChange: true), content: content, value: value);
     }
 
     /// <summary>
     /// Delete a secret.
     /// </summary>
-    public async Task<bool> DeleteSecretAsync(string name)
+    /// <exception cref="InvalidOperationException">The request failed. The message tells the user why.</exception>
+    public async Task DeleteSecretAsync(string name)
     {
-        try
-        {
-            var response = await _httpClient.DeleteAsync(
-                $"{_apiUrl}/api/secrets/{Uri.EscapeDataString(name)}");
-
-            ThrowOnRedirect(response);
-            return response.IsSuccessStatusCode;
-        }
-        catch (Exception ex) when (ex is not InvalidOperationException)
-        {
-            return false;
-        }
+        using var response = await SendAsync(
+            HttpMethod.Delete, new SecretRequest("delete", name, IsChange: true));
     }
 
     /// <summary>
     /// Get secret version history.
     /// </summary>
-    public async Task<List<dynamic>?> GetSecretVersionsAsync(string name)
+    /// <exception cref="InvalidOperationException">The request failed. The message tells the user why.</exception>
+    public Task<List<dynamic>> GetSecretVersionsAsync(string name) =>
+        SendAsync<List<dynamic>>(
+            HttpMethod.Get, new SecretRequest("read", name, IsChange: false), "/versions");
+
+    private async Task<T> SendAsync<T>(
+        HttpMethod method, SecretRequest secret, string subPath = "", HttpContent? content = null, string? value = null)
     {
+        using var response = await SendAsync(method, secret, subPath, content, value);
         try
         {
-            var response = await _httpClient.GetAsync(
-                $"{_apiUrl}/api/secrets/{Uri.EscapeDataString(name)}/versions");
+            return await System.Text.Json.JsonSerializer.DeserializeAsync<T>(await response.Content.ReadAsStreamAsync())
+                ?? throw new InvalidOperationException(secret.DescribeUnreadableAnswer());
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            // Not kept as the inner exception, because its text can quote the answer.
+            throw new InvalidOperationException(secret.DescribeUnreadableAnswer());
+        }
+    }
 
+    /// <summary>
+    /// Send a request about one secret. Only a successful answer is returned.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendAsync(
+        HttpMethod method, SecretRequest secret, string subPath = "", HttpContent? content = null, string? value = null)
+    {
+        // The first three would become another path, and the last one is the search.
+        if (secret.Name is "" or "." or ".." || secret.Name.Equals("search", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"'{secret.Name}' cannot be the name of a secret. Use another name.");
+
+        HttpResponseMessage response;
+        try
+        {
+            using var request = new HttpRequestMessage(
+                method, $"{_apiUrl}/api/secrets/{Uri.EscapeDataString(secret.Name)}{subPath}");
+            request.Content = content;
+            response = await _httpClient.SendAsync(request);
+        }
+        catch (Exception ex) when (secret.DescribeException(ex, _apiUrl) is { } message)
+        {
+            throw new InvalidOperationException(message);
+        }
+
+        try
+        {
             ThrowOnRedirect(response);
             if (!response.IsSuccessStatusCode)
-                return null;
+            {
+                throw new InvalidOperationException(await secret.DescribeStatusAsync(
+                    response, _httpClient.DefaultRequestHeaders.Authorization?.Parameter, value));
+            }
 
-            return await System.Text.Json.JsonSerializer.DeserializeAsync<List<dynamic>>(
-                await response.Content.ReadAsStreamAsync());
+            return response;
         }
-        catch (Exception ex) when (ex is not InvalidOperationException)
+        catch
         {
-            return null;
+            response.Dispose();
+            throw;
         }
     }
 

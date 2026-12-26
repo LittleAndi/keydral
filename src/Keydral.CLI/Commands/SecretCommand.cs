@@ -31,7 +31,10 @@ public class SecretCommand
         _args = args;
     }
 
-    public async Task ExecuteAsync()
+    /// <summary>
+    /// Run the operation and return the exit code: 0 on success, otherwise 1.
+    /// </summary>
+    public async Task<int> ExecuteAsync()
     {
         try
         {
@@ -41,30 +44,26 @@ public class SecretCommand
             switch (_operation)
             {
                 case "get":
-                    await GetSecretAsync(client);
-                    break;
+                    return await GetSecretAsync(client);
                 case "set":
-                    await SetSecretAsync(client, config);
-                    break;
+                    return await SetSecretAsync(client);
                 case "delete":
-                    await DeleteSecretAsync(client);
-                    break;
+                    return await DeleteSecretAsync(client);
                 case "list":
                     await ListSecretsAsync(client);
-                    break;
+                    return 0;
                 case "search":
                     await SearchSecretsAsync(client);
-                    break;
+                    return 0;
                 default:
                     _console.MarkupLine($"[bold red]✗ Unknown operation:[/] {ConsoleText.Escape(_operation)}");
-                    Environment.Exit(1);
-                    break;
+                    return 1;
             }
         }
         catch (Exception ex)
         {
             _console.MarkupLine($"[bold red]✗ Error:[/] {ConsoleText.Escape(ex.Message)}");
-            Environment.Exit(1);
+            return 1;
         }
     }
 
@@ -115,22 +114,16 @@ public class SecretCommand
         return new SecretSearchCommandOptions(request, asJson);
     }
 
-    private async Task GetSecretAsync(SecretsApiClient client)
+    private async Task<int> GetSecretAsync(SecretsApiClient client)
     {
         if (_args.Length == 0)
         {
             _console.MarkupLine("[yellow]Usage:[/] keydral secret get <name>");
-            Environment.Exit(1);
+            return 1;
         }
 
         var name = _args[0];
         var secret = await client.GetSecretAsync(name);
-
-        if (secret == null)
-        {
-            _console.MarkupLine($"[bold red]✗ Secret not found:[/] {ConsoleText.Escape(name)}");
-            Environment.Exit(1);
-        }
 
         // Check for --json flag
         if (_args.Length > 1 && _args[1] == "--json")
@@ -145,6 +138,8 @@ public class SecretCommand
             if (!string.IsNullOrEmpty(secret.Description))
                 _console.MarkupLine($"[dim]{ConsoleText.Escape(secret.Description)}[/]");
         }
+
+        return 0;
     }
 
     /// <summary>
@@ -168,12 +163,12 @@ public class SecretCommand
         }
     }
 
-    private async Task SetSecretAsync(SecretsApiClient client, CliConfig config)
+    private async Task<int> SetSecretAsync(SecretsApiClient client)
     {
         if (_args.Length < 2)
         {
             _console.MarkupLine("[yellow]Usage:[/] keydral secret set <name> <value> [[--description <desc>]]");
-            Environment.Exit(1);
+            return 1;
         }
 
         var name = _args[0];
@@ -193,21 +188,16 @@ public class SecretCommand
         _console.MarkupLine("[yellow]Storing secret...[/]");
 
         var result = await client.SetSecretAsync(name, value, description);
-        if (result == null)
-        {
-            _console.MarkupLine($"[bold red]✗ Failed to store secret[/]");
-            Environment.Exit(1);
-        }
-
         _console.MarkupLine($"[bold green]✓ Secret stored:[/] {ConsoleText.Escape(result.Name)} (v{result.Version})");
+        return 0;
     }
 
-    private async Task DeleteSecretAsync(SecretsApiClient client)
+    private async Task<int> DeleteSecretAsync(SecretsApiClient client)
     {
         if (_args.Length == 0)
         {
             _console.MarkupLine("[yellow]Usage:[/] keydral secret delete <name>");
-            Environment.Exit(1);
+            return 1;
         }
 
         var name = _args[0];
@@ -216,17 +206,12 @@ public class SecretCommand
         if (!_console.Confirm($"Delete secret '[red]{ConsoleText.Escape(name)}[/]'?", false))
         {
             _console.MarkupLine("[dim]Cancelled[/]");
-            return;
+            return 0;
         }
 
-        var success = await client.DeleteSecretAsync(name);
-        if (!success)
-        {
-            _console.MarkupLine($"[bold red]✗ Failed to delete secret[/]");
-            Environment.Exit(1);
-        }
-
+        await client.DeleteSecretAsync(name);
         _console.MarkupLine($"[bold green]✓ Secret deleted:[/] {ConsoleText.Escape(name)}");
+        return 0;
     }
 
     private async Task ListSecretsAsync(SecretsApiClient client)

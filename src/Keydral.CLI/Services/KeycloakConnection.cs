@@ -22,9 +22,12 @@ internal static class KeycloakConnection
               "Use http only for local development, when HTTPS is turned off in the local stack";
     }
 
-    private static string? GetReason(Exception exception, string? keycloakUrl)
+    /// <summary>
+    /// Why a request to a server failed, without the text of the exception, or null when the cause is not the connection.
+    /// </summary>
+    internal static string? GetReason(Exception exception, string? serverUrl)
     {
-        if (!Uri.TryCreate(keycloakUrl, UriKind.Absolute, out var address)
+        if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var address)
             || (address.Scheme != Uri.UriSchemeHttps && address.Scheme != Uri.UriSchemeHttp))
         {
             return "the address is not a valid http or https address";
