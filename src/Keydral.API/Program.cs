@@ -127,7 +127,8 @@ app.UsePerIpRateLimit();
 
 app.UseHttpsRedirection();
 
-// Audit logging middleware (before authentication for complete tracing)
+// Audit logging middleware: before authentication, so that failed logins are recorded too.
+// It reads the user and the status code after the rest of the pipeline has run.
 app.UseAuditLogging();
 
 // Authentication and authorization middleware

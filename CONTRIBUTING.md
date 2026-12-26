@@ -35,7 +35,43 @@ await policyRepository.AddAsync(policy);
 await policyRepository.SaveChangesAsync(); // redundant
 ```
 
+Changes to **secrets and policies** must be saved together with their audit entry. Use `AddWithAuditAsync` and `UpdateWithAuditAsync` through `AuditTrail.SaveChangeAsync`, not `AddAsync` and `UpdateAsync`. See the next section.
+
 If you need to batch multiple changes before saving, track entities with EF directly and call `SaveChangesAsync` once at the end — or refactor the repository to expose a `TrackAsync` + explicit save pattern.
+
+---
+
+### Audit Entries — Record Before You Answer
+
+Endpoints that work with a single secret or with policies describe the operation with `AuditTrail.Begin` before anything else. The audit middleware records every outcome except success, with the user and the final status code. The endpoint records a success itself:
+
+```csharp
+auditTrail.Begin("UPDATE", ResourceType, name);
+// ...
+if (!canUpdate)
+{
+    auditTrail.FailureReason = AccessDenied;
+    return TypedResults.Forbid();
+}
+
+try
+{
+    // One transaction: the change and its entry are both saved, or neither is.
+    await auditTrail.SaveChangeAsync(
+        StatusCodes.Status200OK,
+        entry => secretRepository.UpdateWithAuditAsync(secret, entry),
+        secret.Id);
+}
+catch (Exception ex)
+{
+    logger.LogError(ex, "Error updating secret {Name}", name);
+    // Answers 503 if the audit log is the reason for the failure.
+    await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to update secret");
+    return TypedResults.BadRequest("Failed to update secret");
+}
+```
+
+Before you return a secret value, call `RecordReadAsync`. Never put secret values, tokens or exception messages in an entry.
 
 ---
 

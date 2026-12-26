@@ -154,7 +154,8 @@ Retrieve a specific secret by name with decrypted value.
 **Errors:**
 
 - `404 Not Found`: Secret not found
-- `403 Forbidden`: User lacks read permission
+- `403 Forbidden`: User lacks read permission. The answer is the same whether or not the secret exists
+- `503 Service Unavailable`: The read could not be recorded in the [audit log](#what-is-recorded), so the value is not returned
 
 ---
 
@@ -200,6 +201,7 @@ Create a new secret or update an existing one. Always creates a new version.
 
 - `400 Bad Request`: Invalid input
 - `403 Forbidden`: User lacks write permission
+- `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
 
@@ -226,6 +228,7 @@ Soft-delete a secret (marks as inactive, preserves history).
 
 - `404 Not Found`: Secret not found
 - `403 Forbidden`: User lacks delete permission
+- `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
 
@@ -260,6 +263,10 @@ Retrieve version history for a secret.
 }
 ```
 
+**Errors:**
+
+- `403 Forbidden`: User lacks read permission
+
 ---
 
 ### Restore Secret Version
@@ -291,9 +298,16 @@ Restore a secret to a previous version.
 }
 ```
 
+**Errors:**
+
+- `403 Forbidden`: User lacks write permission
+- `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
+
 ---
 
 ## 🛡️ Policy Endpoints (Admin Only)
+
+Every policy endpoint returns `403 Forbidden` without the `secret-admin` role. A change that cannot be recorded in the [audit log](#what-is-recorded) is not made and returns `503 Service Unavailable`.
 
 ### List Policies
 
@@ -400,6 +414,28 @@ Names must match exactly, including case, and cannot contain wildcards. Any othe
 
 ## 📋 Audit Log Endpoints
 
+### What Is Recorded
+
+Every request has one entry with the user, the action, the resource, the source address and the final status code. A refused or failed request has the result `FAILED`. Requests without a valid login have the actor `anonymous`.
+
+| Request | `action` | `resourceType` |
+|---|---|---|
+| Read a secret value | `READ` | `Secret` |
+| List the versions of a secret | `LIST_VERSIONS` | `Secret` |
+| Create, update or delete a secret | `CREATE`, `UPDATE`, `DELETE` | `Secret` |
+| Restore a secret | `UPDATE`, with `"operation": "restore"` and the version in `metadata` | `Secret` |
+| List or read policies | `READ` | `Policy` |
+| Create, update or delete a policy | `CREATE`, `UPDATE`, `DELETE` | `Policy` |
+| Everything else, such as lists, searches and requests that never reach an operation (`401`, `429`, invalid JSON) | From the HTTP method, or `FAILED_ACCESS` for status 400 and above | First part of the path after `/api`, such as `SECRETS` or `AUDIT-LOGS` |
+
+- **Policy changes** have the old and new name, effect, principal, resource pattern, actions and enabled state in `metadata`. Updates also have `changedFields`. For a description, only the fact that it changed is recorded.
+- **Secret values** and tokens are never recorded.
+- **A second entry** is written only if a request ends in another way than its operation. If the client disconnects after a secret was updated, there is one entry for the update (`SUCCESS`) and one with status `499` (`FAILED`). Both have the same `requestId`. Status `499` means that the client disconnected before it had the whole response.
+- **Source addresses** of IPv4 clients are stored as plain IPv4 (`192.0.2.1`, not `::ffff:192.0.2.1`).
+- **Not recorded:** health endpoints, paths in `AuditLogging:IgnorePaths`, and requests rejected by the [per-IP limit](#per-ip-global-limit). `AuditLogging:Enabled` and `IgnorePaths` never turn off entries about secrets and policies.
+
+**If the audit log is unavailable**, the API does not return secret values and does not change secrets or policies. Those requests return `503 Service Unavailable`. A change and its `SUCCESS` entry are saved in one transaction. Other requests still work, because they neither return secret values nor change anything, and an administrator may need them to find the cause: lists, searches, version history, reading policies and the audit log. Denied requests still return `403`. The missing entries are reported as errors in the application log (`Failed to save audit entry`).
+
 ### List Audit Logs
 
 **GET** `/api/audit-logs?actor=john&action=READ&result=SUCCESS&pageNumber=1`
@@ -409,7 +445,7 @@ Query audit logs with filtering.
 **Parameters:**
 
 - `actor` (query, string): Filter by user
-- `action` (query, string): Filter by action type (READ, CREATE, UPDATE, DELETE)
+- `action` (query, string): Filter by action type (READ, LIST_VERSIONS, CREATE, UPDATE, DELETE, FAILED_ACCESS)
 - `resource-id` (query, string): Filter by exact resource ID (`resourceId` is still accepted)
 - `result` (query, string): Filter by result (SUCCESS, FAILED)
 - `pageNumber` (query, int): Page number (default: 1)
@@ -424,13 +460,17 @@ Query audit logs with filtering.
       "id": "log-123",
       "action": "READ",
       "actor": "john@example.com",
+      "userId": "5b1d7e0c-8f5a-4a57-9f0e-2f6f3f1f9f11",
       "resourceType": "Secret",
       "resourceId": "db-password",
+      "resourceName": "db-password",
       "result": "SUCCESS",
       "statusCode": 200,
       "sourceIp": "192.168.1.100",
       "userAgent": "curl/7.68.0",
-      "timestamp": "2026-03-15T10:30:00Z"
+      "timestamp": "2026-03-15T10:30:00Z",
+      "requestId": "0HNABCDEF1234:00000001",
+      "metadata": null
     }
   ],
   "pageNumber": 1,
@@ -527,14 +567,18 @@ Retrieve a specific audit log entry.
   "id": "log-123",
   "action": "READ",
   "actor": "john@example.com",
+  "userId": "5b1d7e0c-8f5a-4a57-9f0e-2f6f3f1f9f11",
   "resourceType": "Secret",
   "resourceId": "db-password",
+  "resourceName": "db-password",
   "result": "SUCCESS",
   "statusCode": 200,
   "errorMessage": null,
   "sourceIp": "192.168.1.100",
   "userAgent": "curl/7.68.0",
-  "timestamp": "2026-03-15T10:30:00Z"
+  "timestamp": "2026-03-15T10:30:00Z",
+  "requestId": "0HNABCDEF1234:00000001",
+  "metadata": null
 }
 ```
 
@@ -570,16 +614,7 @@ Missing or invalid authentication token
 
 ### 403 Forbidden
 
-User lacks permission for the resource
-
-```json
-{
-  "type": "https://tools.ietf.org/html/rfc7231#section-6.5.3",
-  "title": "Forbidden",
-  "status": 403,
-  "detail": "User does not have permission to access this resource"
-}
-```
+User lacks permission for the resource. The response has no body.
 
 ### 404 Not Found
 
@@ -604,6 +639,19 @@ Server error
   "title": "Internal Server Error",
   "status": 500,
   "detail": "An unexpected error occurred"
+}
+```
+
+### 503 Service Unavailable
+
+The request returns a secret value or changes something, and could not be recorded in the [audit log](#what-is-recorded)
+
+```json
+{
+  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.4",
+  "title": "Audit log unavailable",
+  "status": 503,
+  "detail": "The request was not carried out, because it could not be recorded in the audit log. Try again later."
 }
 ```
 

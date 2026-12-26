@@ -18,7 +18,6 @@ using Microsoft.Extensions.Logging;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using Microsoft.AspNetCore.Builder;
 using Keydral.Core.Authentication;
 
 namespace Keydral.API.Tests;
@@ -150,13 +149,12 @@ public class KeydralApiFactory : WebApplicationFactory<Program>
             services.AddScoped(_ => MockSecretRepository.Object);
             services.AddScoped(_ => MockPolicyRepository.Object);
             services.AddScoped(_ => MockAuditLogRepository.Object);
-            services.AddSingleton<IStartupFilter, TestUserContextStartupFilter>();
         });
     }
 
     /// <summary>
     /// Create an HTTP client authenticated through test-only headers consumed by the
-    /// test auth handler and startup filter.
+    /// test auth handler.
     /// </summary>
     public HttpClient CreateAuthenticatedClient(string userId = "test-user", params string[] roles)
     {
@@ -189,36 +187,6 @@ public class KeydralApiFactory : WebApplicationFactory<Program>
     }
 }
 
-internal sealed class TestUserContextStartupFilter : IStartupFilter
-{
-    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
-    {
-        return app =>
-        {
-            app.Use(async (context, middlewareNext) =>
-            {
-                if (context.Request.Headers.TryGetValue("X-Test-User", out var userIdValues))
-                {
-                    var roles = context.Request.Headers.TryGetValue("X-Test-Roles", out var roleValues)
-                        ? roleValues.ToString().Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
-                        : [];
-
-                    context.Items["UserContext"] = new UserContext
-                    {
-                        Id = userIdValues.ToString(),
-                        Username = userIdValues.ToString(),
-                        RealmRoles = roles
-                    };
-                }
-
-                await middlewareNext();
-            });
-
-            next(app);
-        };
-    }
-}
-
 internal sealed class TestAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
 {
     public const string SchemeName = "Test";
@@ -246,7 +214,7 @@ internal sealed class TestAuthenticationHandler : AuthenticationHandler<Authenti
         var claims = new List<Claim>
         {
             new("sub", userId),
-            new("preferred_username", userId),
+            new("preferred_username", Request.Headers.TryGetValue("X-Test-Username", out var name) ? name.ToString() : userId),
             new("realm_access", JsonSerializer.Serialize(new { roles }))
         };
         if (Request.Headers.TryGetValue("X-Test-Groups", out var groupValues))

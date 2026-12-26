@@ -57,14 +57,18 @@ public static class SearchFilterService
             Id = auditLog.Id,
             Action = auditLog.Action,
             Actor = auditLog.Actor,
+            UserId = auditLog.UserId,
             ResourceType = auditLog.ResourceType,
             ResourceId = auditLog.ResourceId,
+            ResourceName = auditLog.ResourceName,
             Result = auditLog.Result,
             StatusCode = auditLog.StatusCode,
             ErrorMessage = auditLog.ErrorMessage,
             SourceIp = auditLog.SourceIp,
             UserAgent = auditLog.UserAgent,
-            Timestamp = auditLog.Timestamp
+            Timestamp = auditLog.Timestamp,
+            RequestId = auditLog.RequestId,
+            Metadata = auditLog.Metadata
         };
     }
 }

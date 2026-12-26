@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Keydral.API.Models;
+using Keydral.API.Auditing;
 using Keydral.API.Authorization;
 using Keydral.API.Middleware;
 using Keydral.API.RateLimiting;
@@ -19,6 +20,10 @@ namespace Keydral.API.Endpoints;
 public static class SecretEndpoints
 {
     private const string TagName = "secrets";
+    private const string ResourceType = "Secret";
+    private const string AccessDenied = "Access denied by RBAC policy";
+    private const string SecretNotFound = "Secret not found";
+    private const string EmptyValue = "Secret value cannot be empty";
 
     public static void MapSecretEndpoints(this WebApplication app)
     {
@@ -172,15 +177,17 @@ public static class SecretEndpoints
     /// <summary>
     /// Get a specific secret by name.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, NotFound, UnauthorizedHttpResult>> GetSecret(
+    private static async Task<Results<Ok<SecretResponse>, NotFound, ForbidHttpResult, UnauthorizedHttpResult>> GetSecret(
         string name,
         HttpContext context,
         ISecretRepository secretRepository,
         IEncryptionService encryptionService,
         IRbacPolicyEngine policyEngine,
-        IAuditLogRepository auditLogRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("READ", ResourceType, name);
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
@@ -195,42 +202,14 @@ public static class SecretEndpoints
 
             if (!canRead)
             {
-                await auditLogRepository.AddAsync(new Storage.Entities.AuditLog
-                {
-                    Action = "READ",
-                    Actor = userContext.Username,
-                    ResourceType = "Secret",
-                    ResourceId = name,
-                    Result = "FAILED",
-                    StatusCode = 403,
-                    ErrorMessage = "Access denied by RBAC policy",
-                    SourceIp = context.Connection.RemoteIpAddress?.ToString(),
-                    UserAgent = context.Request.Headers["User-Agent"].ToString(),
-                    Timestamp = DateTime.UtcNow
-                });
-                await auditLogRepository.SaveChangesAsync();
-
-                return TypedResults.Unauthorized();
+                auditTrail.FailureReason = AccessDenied;
+                return TypedResults.Forbid();
             }
 
             var secret = await secretRepository.GetByNameAsync(name);
             if (secret == null || secret.IsDeleted)
             {
-                await auditLogRepository.AddAsync(new Storage.Entities.AuditLog
-                {
-                    Action = "READ",
-                    Actor = userContext.Username,
-                    ResourceType = "Secret",
-                    ResourceId = name,
-                    Result = "FAILED",
-                    StatusCode = 404,
-                    ErrorMessage = "Secret not found",
-                    SourceIp = context.Connection.RemoteIpAddress?.ToString(),
-                    UserAgent = context.Request.Headers["User-Agent"].ToString(),
-                    Timestamp = DateTime.UtcNow
-                });
-                await auditLogRepository.SaveChangesAsync();
-
+                auditTrail.FailureReason = SecretNotFound;
                 return TypedResults.NotFound();
             }
 
@@ -246,20 +225,8 @@ public static class SecretEndpoints
                     secret.EncryptionKeyId
                 ));
 
-            await auditLogRepository.AddAsync(new Storage.Entities.AuditLog
-            {
-                Action = "READ",
-                Actor = userContext.Username,
-                ResourceType = "Secret",
-                ResourceId = name,
-                Result = "SUCCESS",
-                StatusCode = 200,
-                SourceIp = context.Connection.RemoteIpAddress?.ToString(),
-                UserAgent = context.Request.Headers["User-Agent"].ToString(),
-                Timestamp = DateTime.UtcNow,
-                SecretId = secret.Id
-            });
-            await auditLogRepository.SaveChangesAsync();
+            // Must succeed before the value leaves the API.
+            await auditTrail.RecordReadAsync(secret.Id);
 
             var response = new SecretResponse
             {
@@ -287,15 +254,17 @@ public static class SecretEndpoints
     /// <summary>
     /// Create a new secret.
     /// </summary>
-    private static async Task<Results<Created<SecretResponse>, BadRequest<string>, UnauthorizedHttpResult>> CreateSecret(
+    private static async Task<Results<Created<SecretResponse>, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> CreateSecret(
         CreateUpdateSecretRequest request,
         HttpContext context,
         ISecretRepository secretRepository,
         IEncryptionService encryptionService,
         IRbacPolicyEngine policyEngine,
-        IAuditLogRepository auditLogRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("CREATE", ResourceType, resourceId: null);
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
@@ -305,6 +274,7 @@ public static class SecretEndpoints
             // For create, we need a 'name' from somewhere - this is simplified
             // In practice, you might extract it from the request body or header
             var tempName = request.Value.GetHashCode().ToString().Substring(0, 8);
+            auditTrail.SetResource(tempName);
 
             // Check RBAC policy
             var canCreate = await policyEngine.CanPerformAsync(
@@ -314,12 +284,16 @@ public static class SecretEndpoints
 
             if (!canCreate)
             {
-                return TypedResults.BadRequest("Access denied by RBAC policy");
+                auditTrail.FailureReason = AccessDenied;
+                return TypedResults.Forbid();
             }
 
             // Validate input
             if (string.IsNullOrWhiteSpace(request.Value))
-                return TypedResults.BadRequest("Secret value cannot be empty");
+            {
+                auditTrail.FailureReason = EmptyValue;
+                return TypedResults.BadRequest(EmptyValue);
+            }
 
             // Encrypt the secret
             var encryptedSecret = await encryptionService.EncryptAsync(request.Value);
@@ -344,23 +318,10 @@ public static class SecretEndpoints
                 IsDeleted = false
             };
 
-            await secretRepository.AddAsync(secret);
-            await secretRepository.SaveChangesAsync();
-
-            await auditLogRepository.AddAsync(new Storage.Entities.AuditLog
-            {
-                Action = "CREATE",
-                Actor = userContext.Username,
-                ResourceType = "Secret",
-                ResourceId = secret.Name,
-                Result = "SUCCESS",
-                StatusCode = 201,
-                SourceIp = context.Connection.RemoteIpAddress?.ToString(),
-                UserAgent = context.Request.Headers["User-Agent"].ToString(),
-                Timestamp = DateTime.UtcNow,
-                SecretId = secret.Id
-            });
-            await auditLogRepository.SaveChangesAsync();
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status201Created,
+                entry => secretRepository.AddWithAuditAsync(secret, entry),
+                secret.Id);
 
             var response = new SecretResponse
             {
@@ -381,6 +342,7 @@ public static class SecretEndpoints
         catch (Exception ex)
         {
             logger.LogError(ex, "Error creating secret");
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to create secret");
             return TypedResults.BadRequest("Failed to create secret");
         }
     }
@@ -388,16 +350,18 @@ public static class SecretEndpoints
     /// <summary>
     /// Update an existing secret.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, UnauthorizedHttpResult>> UpdateSecret(
+    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdateSecret(
         string name,
         CreateUpdateSecretRequest request,
         HttpContext context,
         ISecretRepository secretRepository,
         IEncryptionService encryptionService,
         IRbacPolicyEngine policyEngine,
-        IAuditLogRepository auditLogRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("UPDATE", ResourceType, name);
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
@@ -410,14 +374,23 @@ public static class SecretEndpoints
                 "secrets:write");
 
             if (!canUpdate)
-                return TypedResults.Unauthorized();
+            {
+                auditTrail.FailureReason = AccessDenied;
+                return TypedResults.Forbid();
+            }
 
             var secret = await secretRepository.GetByNameAsync(name);
             if (secret == null || secret.IsDeleted)
+            {
+                auditTrail.FailureReason = SecretNotFound;
                 return TypedResults.NotFound();
+            }
 
             if (string.IsNullOrWhiteSpace(request.Value))
-                return TypedResults.BadRequest("Secret value cannot be empty");
+            {
+                auditTrail.FailureReason = EmptyValue;
+                return TypedResults.BadRequest(EmptyValue);
+            }
 
             // Encrypt the new value
             var encryptedSecret = await encryptionService.EncryptAsync(request.Value);
@@ -435,23 +408,10 @@ public static class SecretEndpoints
             secret.Description = request.Description ?? secret.Description;
             secret.Tags = request.Tags ?? secret.Tags;
 
-            await secretRepository.UpdateAsync(secret);
-            await secretRepository.SaveChangesAsync();
-
-            await auditLogRepository.AddAsync(new Storage.Entities.AuditLog
-            {
-                Action = "UPDATE",
-                Actor = userContext.Username,
-                ResourceType = "Secret",
-                ResourceId = name,
-                Result = "SUCCESS",
-                StatusCode = 200,
-                SourceIp = context.Connection.RemoteIpAddress?.ToString(),
-                UserAgent = context.Request.Headers["User-Agent"].ToString(),
-                Timestamp = DateTime.UtcNow,
-                SecretId = secret.Id
-            });
-            await auditLogRepository.SaveChangesAsync();
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status200OK,
+                entry => secretRepository.UpdateWithAuditAsync(secret, entry),
+                secret.Id);
 
             var response = new SecretResponse
             {
@@ -472,6 +432,7 @@ public static class SecretEndpoints
         catch (Exception ex)
         {
             logger.LogError(ex, "Error updating secret {Name}", name);
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to update secret");
             return TypedResults.BadRequest("Failed to update secret");
         }
     }
@@ -479,14 +440,16 @@ public static class SecretEndpoints
     /// <summary>
     /// Delete a secret (soft delete).
     /// </summary>
-    private static async Task<Results<NoContent, NotFound, UnauthorizedHttpResult>> DeleteSecret(
+    private static async Task<Results<NoContent, NotFound, ForbidHttpResult, UnauthorizedHttpResult>> DeleteSecret(
         string name,
         HttpContext context,
         ISecretRepository secretRepository,
         IRbacPolicyEngine policyEngine,
-        IAuditLogRepository auditLogRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("DELETE", ResourceType, name);
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
@@ -499,39 +462,33 @@ public static class SecretEndpoints
                 "secrets:delete");
 
             if (!canDelete)
-                return TypedResults.Unauthorized();
+            {
+                auditTrail.FailureReason = AccessDenied;
+                return TypedResults.Forbid();
+            }
 
             var secret = await secretRepository.GetByNameAsync(name);
             if (secret == null || secret.IsDeleted)
+            {
+                auditTrail.FailureReason = SecretNotFound;
                 return TypedResults.NotFound();
+            }
 
             // Soft delete
             secret.IsDeleted = true;
             secret.UpdatedAt = DateTime.UtcNow;
 
-            await secretRepository.UpdateAsync(secret);
-            await secretRepository.SaveChangesAsync();
-
-            await auditLogRepository.AddAsync(new Storage.Entities.AuditLog
-            {
-                Action = "DELETE",
-                Actor = userContext.Username,
-                ResourceType = "Secret",
-                ResourceId = name,
-                Result = "SUCCESS",
-                StatusCode = 204,
-                SourceIp = context.Connection.RemoteIpAddress?.ToString(),
-                UserAgent = context.Request.Headers["User-Agent"].ToString(),
-                Timestamp = DateTime.UtcNow,
-                SecretId = secret.Id
-            });
-            await auditLogRepository.SaveChangesAsync();
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status204NoContent,
+                entry => secretRepository.UpdateWithAuditAsync(secret, entry),
+                secret.Id);
 
             return TypedResults.NoContent();
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error deleting secret {Name}", name);
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status500InternalServerError, "Failed to delete secret");
             throw;
         }
     }
@@ -539,16 +496,19 @@ public static class SecretEndpoints
     /// <summary>
     /// Get version history for a secret.
     /// </summary>
-    private static async Task<Ok<List<SecretVersionResponse>>> GetSecretVersions(
+    private static async Task<Results<Ok<List<SecretVersionResponse>>, ForbidHttpResult, UnauthorizedHttpResult>> GetSecretVersions(
         string name,
         HttpContext context,
         ISecretRepository secretRepository,
         IRbacPolicyEngine policyEngine,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("LIST_VERSIONS", ResourceType, name);
+
         var userContext = context.GetUserContext();
         if (userContext == null)
-            return TypedResults.Ok(new List<SecretVersionResponse>());
+            return TypedResults.Unauthorized();
 
         try
         {
@@ -558,7 +518,10 @@ public static class SecretEndpoints
                 "secrets:read");
 
             if (!canRead)
-                return TypedResults.Ok(new List<SecretVersionResponse>());
+            {
+                auditTrail.FailureReason = AccessDenied;
+                return TypedResults.Forbid();
+            }
 
             var secret = await secretRepository.GetByNameAsync(name);
             if (secret == null)
@@ -587,16 +550,18 @@ public static class SecretEndpoints
     /// <summary>
     /// Restore a secret to a previous version.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, UnauthorizedHttpResult>> RestoreSecretVersion(
+    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> RestoreSecretVersion(
         string name,
         int version,
         HttpContext context,
         ISecretRepository secretRepository,
         IEncryptionService encryptionService,
         IRbacPolicyEngine policyEngine,
-        IAuditLogRepository auditLogRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("UPDATE", ResourceType, name, metadata: new() { ["operation"] = "restore", ["version"] = version });
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
@@ -609,38 +574,34 @@ public static class SecretEndpoints
                 "secrets:write");
 
             if (!canUpdate)
-                return TypedResults.Unauthorized();
+            {
+                auditTrail.FailureReason = AccessDenied;
+                return TypedResults.Forbid();
+            }
 
             var secret = await secretRepository.GetByNameAsync(name);
             if (secret == null || secret.IsDeleted)
+            {
+                auditTrail.FailureReason = SecretNotFound;
                 return TypedResults.NotFound();
+            }
 
             var targetVersion = await secretRepository.GetSecretVersionAsync(secret.Id, version);
             if (targetVersion == null)
+            {
+                auditTrail.FailureReason = "Version not found";
                 return TypedResults.BadRequest($"Version {version} not found");
+            }
 
             // Note: In a real implementation, you'd restore the encrypted value from the version
             // For now, we just update the version reference
             secret.CurrentVersion = version;
             secret.UpdatedAt = DateTime.UtcNow;
 
-            await secretRepository.UpdateAsync(secret);
-            await secretRepository.SaveChangesAsync();
-
-            await auditLogRepository.AddAsync(new Storage.Entities.AuditLog
-            {
-                Action = "UPDATE",
-                Actor = userContext.Username,
-                ResourceType = "Secret",
-                ResourceId = name,
-                Result = "SUCCESS",
-                StatusCode = 200,
-                SourceIp = context.Connection.RemoteIpAddress?.ToString(),
-                UserAgent = context.Request.Headers["User-Agent"].ToString(),
-                Timestamp = DateTime.UtcNow,
-                SecretId = secret.Id
-            });
-            await auditLogRepository.SaveChangesAsync();
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status200OK,
+                entry => secretRepository.UpdateWithAuditAsync(secret, entry),
+                secret.Id);
 
             var response = new SecretResponse
             {
@@ -660,6 +621,7 @@ public static class SecretEndpoints
         catch (Exception ex)
         {
             logger.LogError(ex, "Error restoring secret {Name} to version {Version}", name, version);
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to restore version");
             return TypedResults.BadRequest("Failed to restore version");
         }
     }

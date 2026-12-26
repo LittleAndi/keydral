@@ -40,9 +40,9 @@ public class PolicyEndpointsTests
     private static void VerifySaved(KeydralApiFactory factory, Times times)
     {
         factory.MockPolicyRepository.Verify(
-            repository => repository.AddAsync(It.IsAny<Policy>(), It.IsAny<CancellationToken>()), times);
+            repository => repository.AddWithAuditAsync(It.IsAny<Policy>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), times);
         factory.MockPolicyRepository.Verify(
-            repository => repository.UpdateAsync(It.IsAny<Policy>(), It.IsAny<CancellationToken>()), times);
+            repository => repository.UpdateWithAuditAsync(It.IsAny<Policy>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), times);
     }
 
     public static TheoryData<string, string, string> InvalidFields => new()
@@ -127,7 +127,7 @@ public class PolicyEndpointsTests
     }
 
     /// <summary>
-    /// The stored entity is tracked, so it must not change: the audit log of the same request would save it.
+    /// The stored entity is tracked, so it must not change when the update is rejected.
     /// </summary>
     [Fact]
     public async Task RejectedPut_LeavesStoredPolicyUnchanged()
@@ -195,7 +195,7 @@ public class PolicyEndpointsTests
         Assert.Equal(("team:a", "deny", false), (partial.Principal, partial.Effect, partial.IsEnabled));
         Assert.False(complete.IsEnabled);
         factory.MockPolicyRepository.Verify(
-            repository => repository.UpdateAsync(It.IsAny<Policy>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+            repository => repository.UpdateWithAuditAsync(It.IsAny<Policy>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     public static TheoryData<bool, string> UpdatesThatNeedAValidResult => new()
@@ -261,7 +261,7 @@ public class PolicyEndpointsTests
             $"/api/policies/{first.Id}", new { principal = "group:a", actions = "secrets:read" });
         using var delete = await client.DeleteAsync($"/api/policies/{second.Id}");
 
-        Assert.Equal(HttpStatusCode.Unauthorized, secret.StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, secret.StatusCode);
         Assert.Equal(2, listed?.Count);
         Assert.Equal(HttpStatusCode.OK, repair.StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);

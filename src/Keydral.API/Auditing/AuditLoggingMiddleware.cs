@@ -1,10 +1,5 @@
 using System.Diagnostics;
-using System.Text;
-using Keydral.API.Middleware;
-using Keydral.Storage.Entities;
-using Keydral.Storage.Repositories;
 using Microsoft.Extensions.Options;
-using Serilog;
 using Serilog.Context;
 
 namespace Keydral.API.Auditing;
@@ -14,128 +9,173 @@ namespace Keydral.API.Auditing;
 /// </summary>
 public class AuditLoggingOptions
 {
+    /// <summary>
+    /// Record requests that are not operations on a single secret or a policy, such as lists and searches.
+    /// Operations on secrets and policies are always recorded.
+    /// </summary>
     public bool Enabled { get; set; } = true;
     public bool LogRequestBody { get; set; } = false;
     public bool LogResponseBody { get; set; } = false;
-    public List<string> IgnorePaths { get; set; } = new();
+
+    /// <summary>
+    /// Path prefixes that are not recorded. Configured paths are added to the health endpoints.
+    /// Operations on secrets and policies are always recorded.
+    /// </summary>
+    public List<string> IgnorePaths { get; set; } = ["/health", "/alive"];
     public List<string> SensitiveDataPatterns { get; set; } = new();
 }
 
 /// <summary>
-/// Middleware for comprehensive HTTP request/response auditing.
-/// Logs all API calls to Serilog and AuditLog database table.
+/// Records how each request ended, in Serilog and in the AuditLog database table,
+/// and answers requests that could not be carried out because the audit log is unavailable.
+/// See <see cref="AuditTrail"/> for how this works together with the endpoints.
 /// </summary>
 public class AuditLoggingMiddleware
 {
+    private const string ClientDisconnected = "Client disconnected before the response was completed";
+
     private readonly RequestDelegate _next;
     private readonly AuditLoggingOptions _options;
+    private readonly IHostEnvironment _environment;
     private readonly ILogger<AuditLoggingMiddleware> _logger;
 
-    public AuditLoggingMiddleware(RequestDelegate next, IOptions<AuditLoggingOptions> options, ILogger<AuditLoggingMiddleware> logger)
+    public AuditLoggingMiddleware(
+        RequestDelegate next,
+        IOptions<AuditLoggingOptions> options,
+        IHostEnvironment environment,
+        ILogger<AuditLoggingMiddleware> logger)
     {
         _next = next;
         _options = options.Value;
+        _environment = environment;
         _logger = logger;
     }
 
-    public async Task InvokeAsync(HttpContext context, IAuditLogRepository auditRepository)
+    public async Task InvokeAsync(HttpContext context, AuditTrail auditTrail)
     {
-        if (!_options.Enabled || ShouldIgnorePath(context.Request.Path))
-        {
-            await _next(context);
-            return;
-        }
-
         var auditEvent = new AuditEvent
         {
             TraceId = context.TraceIdentifier,
             HttpMethod = context.Request.Method,
             Path = context.Request.Path.Value ?? string.Empty,
             QueryString = SanitizeQueryString(context.Request.QueryString.Value),
-            SourceIp = context.Connection.RemoteIpAddress?.ToString(),
-            UserAgent = context.Request.Headers["User-Agent"].ToString(),
+            SourceIp = AuditTrail.GetSourceAddress(context),
+            UserAgent = context.Request.Headers.UserAgent.ToString(),
             Timestamp = DateTime.UtcNow
         };
 
-        // Extract user context if available
-        var userContext = context.GetUserContext();
-        if (userContext != null)
-        {
-            auditEvent.UserId = userContext.Id;
-            auditEvent.Username = userContext.Username;
-        }
-
-        // Capture request body if enabled (for debugging)
         if (_options.LogRequestBody && context.Request.ContentLength.GetValueOrDefault(0) > 0)
         {
             auditEvent.RequestBodySize = context.Request.ContentLength ?? 0;
         }
 
-        // Wrap response stream to capture output
-        var originalBodyStream = context.Response.Body;
-        using var responseStream = new MemoryStream();
-        context.Response.Body = responseStream;
-
         var stopwatch = Stopwatch.StartNew();
+        string? error = null;
 
         try
         {
-            // Process request through pipeline
             await _next(context);
-
-            stopwatch.Stop();
-            auditEvent.DurationMs = stopwatch.ElapsedMilliseconds;
-            auditEvent.StatusCode = context.Response.StatusCode;
-
-            // Capture response size
-            if (context.Response.ContentLength.HasValue)
-            {
-                auditEvent.ResponseBodySize = context.Response.ContentLength.Value;
-            }
+        }
+        catch (AuditUnavailableException) when (!context.Response.HasStarted)
+        {
+            error = "Audit log unavailable";
+            await TypedResults.Problem(
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: error,
+                detail: "The request was not carried out, because it could not be recorded in the audit log. Try again later.")
+                .ExecuteAsync(context);
         }
         catch (Exception ex)
         {
-            stopwatch.Stop();
-            auditEvent.DurationMs = stopwatch.ElapsedMilliseconds;
-            auditEvent.StatusCode = context.Response.StatusCode;
+            auditEvent.StatusCode = GetStatusCode(context, ex);
             auditEvent.ErrorMessage = ex.Message;
             auditEvent.Exception = ex.ToString();
 
-            _logger.LogError(ex, "Request processing failed: {Path}", auditEvent.Path);
+            error = auditEvent.StatusCode == StatusCodes.Status499ClientClosedRequest
+                ? ClientDisconnected
+                : $"Unhandled exception ({ex.GetType().Name})";
+            await CompleteAsync(context, auditTrail, auditEvent, stopwatch, error);
             throw;
         }
-        finally
+
+        auditEvent.StatusCode = context.Response.StatusCode;
+        auditEvent.ResponseBodySize = context.Response.ContentLength;
+
+        // A request that was refused stays refused, whether or not the client waited for the answer.
+        if (auditEvent.IsSuccess && context.RequestAborted.IsCancellationRequested)
         {
-            // Copy response back to original stream
-            responseStream.Position = 0;
-            await responseStream.CopyToAsync(originalBodyStream);
-            context.Response.Body = originalBodyStream;
+            error = ClientDisconnected;
+            auditEvent.StatusCode = StatusCodes.Status499ClientClosedRequest;
+        }
 
-            // Log to Serilog with structured data
-            using (LogContext.PushProperty("AuditEvent", auditEvent, destructureObjects: true))
+        auditEvent.ErrorMessage = error;
+        await CompleteAsync(context, auditTrail, auditEvent, stopwatch, error);
+    }
+
+    /// <summary>
+    /// The status code that the client gets when this exception leaves the pipeline.
+    /// </summary>
+    private int GetStatusCode(HttpContext context, Exception exception)
+    {
+        if (context.RequestAborted.IsCancellationRequested && exception is (OperationCanceledException or IOException))
+            return StatusCodes.Status499ClientClosedRequest;
+
+        // The developer exception page answers invalid requests with their own status code.
+        return _environment.IsDevelopment() && exception is BadHttpRequestException badRequest
+            ? badRequest.StatusCode
+            : StatusCodes.Status500InternalServerError;
+    }
+
+    private async Task CompleteAsync(
+        HttpContext context,
+        AuditTrail auditTrail,
+        AuditEvent auditEvent,
+        Stopwatch stopwatch,
+        string? error)
+    {
+        var isAuditedRequest = _options.Enabled && !ShouldIgnorePath(context.Request.Path);
+        if (isAuditedRequest)
+        {
+            auditEvent.DurationMs = stopwatch.ElapsedMilliseconds;
+            (auditEvent.UserId, auditEvent.Username) = AuditTrail.GetUser(context);
+            LogRequest(auditEvent);
+        }
+
+        if (!auditTrail.HasOperation)
+        {
+            if (!isAuditedRequest)
+                return;
+
+            var (resourceType, resourceId, resourceName) = ExtractResourceInfo(auditEvent.Path);
+            auditTrail.Begin(
+                DetermineAction(auditEvent.HttpMethod, auditEvent.StatusCode), resourceType, resourceId, resourceName);
+        }
+
+        await auditTrail.CompleteAsync(auditEvent.StatusCode, error);
+    }
+
+    private void LogRequest(AuditEvent auditEvent)
+    {
+        using (LogContext.PushProperty("AuditEvent", auditEvent, destructureObjects: true))
+        {
+            if (auditEvent.IsSuccess)
             {
-                if (auditEvent.IsSuccess)
-                {
-                    _logger.LogInformation(
-                        "{HttpMethod} {Path} {StatusCode} {Duration}ms",
-                        auditEvent.HttpMethod, auditEvent.Path, auditEvent.StatusCode, auditEvent.DurationMs);
-                }
-                else if (auditEvent.IsClientError)
-                {
-                    _logger.LogWarning(
-                        "{HttpMethod} {Path} {StatusCode} {Duration}ms - Client Error",
-                        auditEvent.HttpMethod, auditEvent.Path, auditEvent.StatusCode, auditEvent.DurationMs);
-                }
-                else if (auditEvent.IsServerError)
-                {
-                    _logger.LogError(
-                        "{HttpMethod} {Path} {StatusCode} {Duration}ms - Server Error: {Error}",
-                        auditEvent.HttpMethod, auditEvent.Path, auditEvent.StatusCode, auditEvent.DurationMs, auditEvent.ErrorMessage);
-                }
+                _logger.LogInformation(
+                    "{HttpMethod} {Path} {StatusCode} {Duration}ms",
+                    auditEvent.HttpMethod, auditEvent.Path, auditEvent.StatusCode, auditEvent.DurationMs);
             }
-
-            // Save to audit database
-            await SaveAuditLogAsync(auditEvent, auditRepository);
+            else if (auditEvent.IsClientError)
+            {
+                _logger.LogWarning(
+                    "{HttpMethod} {Path} {StatusCode} {Duration}ms - Client Error",
+                    auditEvent.HttpMethod, auditEvent.Path, auditEvent.StatusCode, auditEvent.DurationMs);
+            }
+            else if (auditEvent.IsServerError)
+            {
+                _logger.LogError(
+                    "{HttpMethod} {Path} {StatusCode} {Duration}ms - Server Error: {Error}",
+                    auditEvent.HttpMethod, auditEvent.Path, auditEvent.StatusCode, auditEvent.DurationMs, auditEvent.ErrorMessage);
+            }
         }
     }
 
@@ -165,46 +205,6 @@ public class AuditLoggingMiddleware
         }
 
         return sanitized;
-    }
-
-    private async Task SaveAuditLogAsync(AuditEvent auditEvent, IAuditLogRepository auditRepository)
-    {
-        try
-        {
-            // Determine resource information from path
-            var (resourceType, resourceId, resourceName) = ExtractResourceInfo(auditEvent.Path);
-
-            var auditLog = new AuditLog
-            {
-                Id = Guid.NewGuid(),
-                Action = DetermineAction(auditEvent.HttpMethod, auditEvent.StatusCode),
-                ResourceType = resourceType,
-                ResourceId = resourceId,
-                ResourceName = resourceName,
-                Actor = auditEvent.Username ?? "anonymous",
-                SourceIp = auditEvent.SourceIp,
-                HttpMethod = auditEvent.HttpMethod,
-                StatusCode = auditEvent.StatusCode,
-                UserAgent = auditEvent.UserAgent,
-                Timestamp = auditEvent.Timestamp,
-                Result = auditEvent.IsSuccess ? "SUCCESS" : "FAILED",
-                ErrorMessage = auditEvent.ErrorMessage,
-                DurationMs = auditEvent.DurationMs
-            };
-
-            if (auditEvent.UserId != null)
-            {
-                auditLog.UserId = Guid.TryParse(auditEvent.UserId, out var uid) ? uid : null;
-            }
-
-            await auditRepository.AddAsync(auditLog);
-            await auditRepository.SaveChangesAsync();
-        }
-        catch (Exception ex)
-        {
-            // Don't fail the request if audit logging fails
-            _logger.LogError(ex, "Failed to save audit log for {Path}", auditEvent.Path);
-        }
     }
 
     private (string ResourceType, string ResourceId, string ResourceName) ExtractResourceInfo(string path)
@@ -249,10 +249,9 @@ public static class AuditLoggingExtensions
         this IServiceCollection services,
         IConfiguration configuration)
     {
-        var options = new AuditLoggingOptions();
-        configuration.GetSection("AuditLogging").Bind(options);
-
         services.Configure<AuditLoggingOptions>(configuration.GetSection("AuditLogging"));
+        services.AddHttpContextAccessor();
+        services.AddScoped<AuditTrail>();
 
         return services;
     }

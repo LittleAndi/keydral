@@ -6,7 +6,7 @@ namespace Keydral.Storage.Repositories;
 /// <summary>
 /// Repository implementation for Policy entity with specialized queries for RBAC evaluation.
 /// </summary>
-public class PolicyRepository : Repository<Policy>, IPolicyRepository
+public class PolicyRepository : AuditedRepository<Policy>, IPolicyRepository
 {
     /// <summary>
     /// Constructor.

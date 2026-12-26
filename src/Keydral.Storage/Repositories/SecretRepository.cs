@@ -7,7 +7,7 @@ namespace Keydral.Storage.Repositories;
 /// <summary>
 /// Repository implementation for Secret entity with specialized query logic.
 /// </summary>
-public class SecretRepository : Repository<Secret>, ISecretRepository
+public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
 {
     // Without an explicit escape character Npgsql emits ESCAPE '', which disables backslash escaping.
     private const string LikeEscape = @"\";

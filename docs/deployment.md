@@ -643,6 +643,16 @@ This query is slightly stricter than the API: it also lists partial action wildc
 
 Correct, disable or delete invalid policies with `/api/policies`. That needs the `secret-admin` role and does not depend on policies, so a Deny cannot lock administrators out of it.
 
+### Upgrading: Audit Entries
+
+[What is recorded](api/README.md#what-is-recorded) describes the audit entries. There is no database migration, and existing entries are not changed. Check the following when you upgrade:
+
+- **The API needs a working audit log.** If an entry cannot be saved, secret values are not returned, and secrets and policies are not changed (`503`). Alert on `Failed to save audit entry` in the application log. The database user needs `INSERT` on `"AuditLogs"`, and archiving must not lock the table for long.
+- **Clients:** a denied operation on a secret now always returns `403`. Earlier versions returned `401` (read, update, delete, restore), `400` (create) or an empty list with `200` (versions). Clients that react to `401` by logging in again no longer do so when access is denied.
+- **Saved queries and alerts:** a request now has one entry. Operations on single secrets and on policies have the resource types `Secret` and `Policy`, also when they fail. Entries from earlier versions can have `SECRETS` and `POLICIES`, so search for both to cover the whole period. Use `result=FAILED` to find failed and denied requests, because `FAILED_ACCESS` is now only used for requests that are not one of these operations.
+- **Source addresses:** earlier versions could store IPv4 addresses as `::ffff:192.0.2.1`. Include both forms when you search older entries with SQL.
+- **Ignored paths:** `/health` and `/alive` are always ignored, in addition to `AuditLogging:IgnorePaths`.
+
 ### Log Rotation
 
 ```bash

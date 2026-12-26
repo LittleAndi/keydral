@@ -275,6 +275,12 @@ public class MockPolicyRepository : IPolicyRepository
         return Task.FromResult(entity);
     }
 
+    public Task<Storage.Entities.Policy> AddWithAuditAsync(Storage.Entities.Policy entity, Storage.Entities.AuditLog auditLog, CancellationToken cancellationToken = default)
+        => AddAsync(entity, cancellationToken);
+
+    public Task<Storage.Entities.Policy> UpdateWithAuditAsync(Storage.Entities.Policy entity, Storage.Entities.AuditLog auditLog, CancellationToken cancellationToken = default)
+        => UpdateAsync(entity, cancellationToken);
+
     public Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
         var existing = _policies.FirstOrDefault(p => p.Id == id);

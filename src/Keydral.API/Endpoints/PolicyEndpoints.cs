@@ -1,4 +1,5 @@
 using Keydral.API.Models;
+using Keydral.API.Auditing;
 using Keydral.API.Authorization;
 using Keydral.API.Middleware;
 using Keydral.Core.Authentication;
@@ -14,6 +15,9 @@ namespace Keydral.API.Endpoints;
 public static class PolicyEndpoints
 {
     private const string TagName = "policies";
+    private const string ResourceType = "Policy";
+    private const string AccessDenied = "The secret-admin role is required";
+    private const string PolicyNotFound = "Policy not found";
 
     public static void MapPolicyEndpoints(this WebApplication app)
     {
@@ -47,13 +51,19 @@ public static class PolicyEndpoints
     private static async Task<Results<Ok<List<PolicyResponse>>, ForbidHttpResult, UnauthorizedHttpResult>> ListPolicies(
         HttpContext context,
         IPolicyRepository policyRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("READ", ResourceType, resourceId: null);
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
         if (!userContext.HasRole("secret-admin"))
+        {
+            auditTrail.FailureReason = AccessDenied;
             return TypedResults.Forbid();
+        }
 
         try
         {
@@ -75,20 +85,30 @@ public static class PolicyEndpoints
         Guid id,
         HttpContext context,
         IPolicyRepository policyRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("READ", ResourceType, id.ToString());
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
         if (!userContext.HasRole("secret-admin"))
+        {
+            auditTrail.FailureReason = AccessDenied;
             return TypedResults.Forbid();
+        }
 
         try
         {
             var policy = await policyRepository.GetByIdAsync(id);
             if (policy == null || policy.IsDeleted)
+            {
+                auditTrail.FailureReason = PolicyNotFound;
                 return TypedResults.NotFound();
+            }
 
+            auditTrail.SetResource(id.ToString(), policy.Name);
             return TypedResults.Ok(MapToDto(policy));
         }
         catch (Exception ex)
@@ -105,13 +125,19 @@ public static class PolicyEndpoints
         CreatePolicyRequest request,
         HttpContext context,
         IPolicyRepository policyRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("CREATE", ResourceType, resourceId: null, request.Name);
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
         if (!userContext.HasRole("secret-admin"))
+        {
+            auditTrail.FailureReason = AccessDenied;
             return TypedResults.Forbid();
+        }
 
         try
         {
@@ -132,15 +158,23 @@ public static class PolicyEndpoints
 
             var errors = PolicyValidator.Validate(policy);
             if (errors.Count > 0)
-                return TypedResults.BadRequest(string.Join("; ", errors));
+            {
+                auditTrail.FailureReason = string.Join("; ", errors);
+                return TypedResults.BadRequest(auditTrail.FailureReason);
+            }
 
-            await policyRepository.AddAsync(policy);
+            auditTrail.SetResource(policy.Id.ToString(), policy.Name);
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status201Created,
+                entry => policyRepository.AddWithAuditAsync(policy, entry),
+                change: PolicySnapshot.DescribeCreate(PolicySnapshot.From(policy)));
 
             return TypedResults.Created($"/api/policies/{policy.Id}", MapToDto(policy));
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error creating policy");
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to create policy");
             return TypedResults.BadRequest("Failed to create policy");
         }
     }
@@ -153,22 +187,32 @@ public static class PolicyEndpoints
         UpdatePolicyRequest request,
         HttpContext context,
         IPolicyRepository policyRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("UPDATE", ResourceType, id.ToString());
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
         if (!userContext.HasRole("secret-admin"))
+        {
+            auditTrail.FailureReason = AccessDenied;
             return TypedResults.Forbid();
+        }
 
         try
         {
             var policy = await policyRepository.GetByIdAsync(id);
             if (policy == null || policy.IsDeleted)
+            {
+                auditTrail.FailureReason = PolicyNotFound;
                 return TypedResults.NotFound();
+            }
 
-            // Validate a copy: the stored entity is tracked, so a change to it would be saved
-            // with the audit log of this request even if the update is rejected.
+            auditTrail.SetResource(id.ToString(), policy.Name);
+
+            // Validate a copy: the stored entity is tracked, so it must not change if the update is rejected.
             var updated = new Storage.Entities.Policy
             {
                 Name = request.Name ?? policy.Name,
@@ -192,7 +236,12 @@ public static class PolicyEndpoints
 
             var errors = onlyDisables ? [] : PolicyValidator.Validate(updated);
             if (errors.Count > 0)
-                return TypedResults.BadRequest(string.Join("; ", errors));
+            {
+                auditTrail.FailureReason = string.Join("; ", errors);
+                return TypedResults.BadRequest(auditTrail.FailureReason);
+            }
+
+            var change = PolicySnapshot.DescribeUpdate(PolicySnapshot.From(policy), PolicySnapshot.From(updated));
 
             policy.Name = updated.Name;
             policy.Description = updated.Description;
@@ -203,13 +252,17 @@ public static class PolicyEndpoints
             policy.IsEnabled = updated.IsEnabled;
             policy.UpdatedAt = DateTime.UtcNow;
 
-            await policyRepository.UpdateAsync(policy);
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status200OK,
+                entry => policyRepository.UpdateWithAuditAsync(policy, entry),
+                change: change);
 
             return TypedResults.Ok(MapToDto(policy));
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error updating policy {Id}", id);
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to update policy");
             return TypedResults.BadRequest("Failed to update policy");
         }
     }
@@ -221,31 +274,46 @@ public static class PolicyEndpoints
         Guid id,
         HttpContext context,
         IPolicyRepository policyRepository,
+        AuditTrail auditTrail,
         ILogger<Program> logger)
     {
+        auditTrail.Begin("DELETE", ResourceType, id.ToString());
+
         var userContext = context.GetUserContext();
         if (userContext == null)
             return TypedResults.Unauthorized();
         if (!userContext.HasRole("secret-admin"))
+        {
+            auditTrail.FailureReason = AccessDenied;
             return TypedResults.Forbid();
+        }
 
         try
         {
             var policy = await policyRepository.GetByIdAsync(id);
             if (policy == null || policy.IsDeleted)
+            {
+                auditTrail.FailureReason = PolicyNotFound;
                 return TypedResults.NotFound();
+            }
+
+            auditTrail.SetResource(id.ToString(), policy.Name);
 
             // Soft delete
             policy.IsDeleted = true;
             policy.UpdatedAt = DateTime.UtcNow;
 
-            await policyRepository.UpdateAsync(policy);
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status204NoContent,
+                entry => policyRepository.UpdateWithAuditAsync(policy, entry),
+                change: PolicySnapshot.DescribeDelete(PolicySnapshot.From(policy)));
 
             return TypedResults.NoContent();
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error deleting policy {Id}", id);
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status500InternalServerError, "Failed to delete policy");
             throw;
         }
     }
