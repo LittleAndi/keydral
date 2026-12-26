@@ -91,16 +91,16 @@ public class AuditCommand
         var options = ParseSearchOptions(_args);
         var result = await client.SearchAuditLogsAsync(options.Request);
 
-        if (result == null || result.Items.Count == 0)
-        {
-            AnsiConsole.MarkupLine("[dim]No audit log entries found[/]");
-            return;
-        }
-
         if (options.AsJson)
         {
             var json = System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-            AnsiConsole.Write(json);
+            Console.WriteLine(json);
+            return;
+        }
+
+        if (result.Items.Count == 0)
+        {
+            AnsiConsole.MarkupLine("[dim]No audit log entries found[/]");
             return;
         }
 
@@ -115,10 +115,10 @@ public class AuditCommand
         {
             table.AddRow(
                 auditLog.Timestamp.ToString("yyyy-MM-dd HH:mm:ss"),
-                auditLog.Action,
-                auditLog.Actor,
-                $"{auditLog.ResourceType}:{auditLog.ResourceId}",
-                auditLog.Result);
+                Markup.Escape(auditLog.Action),
+                Markup.Escape(auditLog.Actor),
+                Markup.Escape($"{auditLog.ResourceType}:{auditLog.ResourceId}"),
+                Markup.Escape(auditLog.Result));
         }
 
         AnsiConsole.Write(table);

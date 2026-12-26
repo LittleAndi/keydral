@@ -46,14 +46,14 @@ public class SecretCommand
                     await SearchSecretsAsync(client);
                     break;
                 default:
-                    AnsiConsole.MarkupLine($"[bold red]✗ Unknown operation:[/] {_operation}");
+                    AnsiConsole.MarkupLine($"[bold red]✗ Unknown operation:[/] {Markup.Escape(_operation)}");
                     Environment.Exit(1);
                     break;
             }
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {ex.Message}");
+            AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {Markup.Escape(ex.Message)}");
             Environment.Exit(1);
         }
     }
@@ -118,7 +118,7 @@ public class SecretCommand
 
         if (secret == null)
         {
-            AnsiConsole.MarkupLine($"[bold red]✗ Secret not found:[/] {name}");
+            AnsiConsole.MarkupLine($"[bold red]✗ Secret not found:[/] {Markup.Escape(name)}");
             Environment.Exit(1);
         }
 
@@ -126,14 +126,14 @@ public class SecretCommand
         if (_args.Length > 1 && _args[1] == "--json")
         {
             var json = System.Text.Json.JsonSerializer.Serialize(secret, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-            AnsiConsole.Write(json);
+            Console.WriteLine(json);
         }
         else
         {
-            AnsiConsole.MarkupLine($"[cyan]{secret.Name}[/] (v{secret.Version})");
-            AnsiConsole.MarkupLine($"[bold]{secret.Value}[/]");
+            AnsiConsole.MarkupLine($"[cyan]{Markup.Escape(secret.Name)}[/] (v{secret.Version})");
+            AnsiConsole.MarkupLine($"[bold]{Markup.Escape(secret.Value)}[/]");
             if (!string.IsNullOrEmpty(secret.Description))
-                AnsiConsole.MarkupLine($"[dim]{secret.Description}[/]");
+                AnsiConsole.MarkupLine($"[dim]{Markup.Escape(secret.Description)}[/]");
         }
     }
 
@@ -141,7 +141,7 @@ public class SecretCommand
     {
         if (_args.Length < 2)
         {
-            AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral secret set <name> <value> [--description <desc>]");
+            AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral secret set <name> <value> [[--description <desc>]]");
             Environment.Exit(1);
         }
 
@@ -168,7 +168,7 @@ public class SecretCommand
             Environment.Exit(1);
         }
 
-        AnsiConsole.MarkupLine($"[bold green]✓ Secret stored:[/] {result.Name} (v{result.Version})");
+        AnsiConsole.MarkupLine($"[bold green]✓ Secret stored:[/] {Markup.Escape(result.Name)} (v{result.Version})");
     }
 
     private async Task DeleteSecretAsync(SecretsApiClient client)
@@ -182,7 +182,7 @@ public class SecretCommand
         var name = _args[0];
 
         // Confirm deletion
-        if (!AnsiConsole.Confirm($"Delete secret '[red]{name}[/]'?", false))
+        if (!AnsiConsole.Confirm($"Delete secret '[red]{Markup.Escape(name)}[/]'?", false))
         {
             AnsiConsole.MarkupLine("[dim]Cancelled[/]");
             return;
@@ -195,15 +195,15 @@ public class SecretCommand
             Environment.Exit(1);
         }
 
-        AnsiConsole.MarkupLine($"[bold green]✓ Secret deleted:[/] {name}");
+        AnsiConsole.MarkupLine($"[bold green]✓ Secret deleted:[/] {Markup.Escape(name)}");
     }
 
     private async Task ListSecretsAsync(SecretsApiClient client)
     {
         AnsiConsole.MarkupLine("[yellow]Fetching secrets...[/]");
 
-        var result = await client.ListSecretsAsync();
-        if (result == null || result.Items.Count == 0)
+        var secrets = await client.ListSecretsAsync();
+        if (secrets.Count == 0)
         {
             AnsiConsole.MarkupLine("[dim]No secrets found[/]");
             return;
@@ -215,12 +215,12 @@ public class SecretCommand
         table.AddColumn("[cyan]Created By[/]");
         table.AddColumn("[cyan]Updated At[/]");
 
-        foreach (var secret in result.Items)
+        foreach (var secret in secrets)
         {
             table.AddRow(
-                secret.Name,
+                Markup.Escape(secret.Name),
                 secret.Version.ToString(),
-                secret.CreatedBy ?? "-",
+                Markup.Escape(secret.CreatedBy ?? "-"),
                 secret.UpdatedAt.ToString("yyyy-MM-dd HH:mm:ss"));
         }
 
@@ -232,16 +232,16 @@ public class SecretCommand
         var options = ParseSearchOptions(_args);
         var result = await client.SearchSecretsAsync(options.Request);
 
-        if (result == null || result.Items.Count == 0)
-        {
-            AnsiConsole.MarkupLine("[dim]No secrets found[/]");
-            return;
-        }
-
         if (options.AsJson)
         {
             var json = System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
-            AnsiConsole.Write(json);
+            Console.WriteLine(json);
+            return;
+        }
+
+        if (result.Items.Count == 0)
+        {
+            AnsiConsole.MarkupLine("[dim]No secrets found[/]");
             return;
         }
 
@@ -254,9 +254,9 @@ public class SecretCommand
         foreach (var secret in result.Items)
         {
             table.AddRow(
-                secret.Name,
+                Markup.Escape(secret.Name),
                 secret.Version.ToString(),
-                secret.Tags ?? "-",
+                Markup.Escape(secret.Tags ?? "-"),
                 secret.UpdatedAt.ToString("yyyy-MM-dd HH:mm:ss"));
         }
 

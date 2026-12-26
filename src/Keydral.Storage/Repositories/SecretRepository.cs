@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Keydral.Storage.Entities;
 
@@ -8,6 +9,9 @@ namespace Keydral.Storage.Repositories;
 /// </summary>
 public class SecretRepository : Repository<Secret>, ISecretRepository
 {
+    // Without an explicit escape character Npgsql emits ESCAPE '', which disables backslash escaping.
+    private const string LikeEscape = @"\";
+
     /// <summary>
     /// Constructor.
     /// </summary>
@@ -42,6 +46,7 @@ public class SecretRepository : Repository<Secret>, ISecretRepository
     public async Task<IEnumerable<Secret>> GetSecretsFilteredAsync(
         string? query,
         string? namePattern,
+        string? description,
         IReadOnlyCollection<string>? tags,
         DateTime? createdAfter,
         DateTime? createdBefore,
@@ -49,6 +54,21 @@ public class SecretRepository : Repository<Secret>, ISecretRepository
         DateTime? updatedBefore,
         string? createdBy,
         CancellationToken cancellationToken = default)
+    {
+        return await BuildFilteredQuery(query, namePattern, description, tags, createdAfter, createdBefore, updatedAfter, updatedBefore, createdBy)
+            .ToListAsync(cancellationToken);
+    }
+
+    internal IQueryable<Secret> BuildFilteredQuery(
+        string? query,
+        string? namePattern,
+        string? description,
+        IReadOnlyCollection<string>? tags,
+        DateTime? createdAfter,
+        DateTime? createdBefore,
+        DateTime? updatedAfter,
+        DateTime? updatedBefore,
+        string? createdBy)
     {
         var secretQuery = Context.Secrets
             .AsNoTracking()
@@ -61,25 +81,32 @@ public class SecretRepository : Repository<Secret>, ISecretRepository
             {
                 var searchPattern = BuildContainsPattern(term);
                 secretQuery = secretQuery.Where(secret =>
-                    EF.Functions.ILike(secret.Name, searchPattern)
-                    || (secret.Description != null && EF.Functions.ILike(secret.Description, searchPattern))
-                    || (secret.Tags != null && EF.Functions.ILike(secret.Tags, searchPattern)));
+                    EF.Functions.ILike(secret.Name, searchPattern, LikeEscape)
+                    || (secret.Description != null && EF.Functions.ILike(secret.Description, searchPattern, LikeEscape))
+                    || (secret.Tags != null && EF.Functions.ILike(secret.Tags, searchPattern, LikeEscape)));
             }
         }
 
         if (!string.IsNullOrWhiteSpace(namePattern))
         {
-            secretQuery = secretQuery.Where(secret => EF.Functions.ILike(secret.Name, BuildWildcardLikePattern(namePattern)));
+            secretQuery = secretQuery.Where(secret => EF.Functions.ILike(secret.Name, BuildWildcardLikePattern(namePattern), LikeEscape));
+        }
+
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            secretQuery = secretQuery.Where(secret =>
+                secret.Description != null && EF.Functions.ILike(secret.Description, BuildContainsPattern(description), LikeEscape));
         }
 
         if (tags is { Count: > 0 })
         {
             foreach (var tag in tags.Where(tag => !string.IsNullOrWhiteSpace(tag)))
             {
-                var exactTagPattern = $"%,{EscapeLikeFragment(tag.Trim())},%";
+                // Whole tag between commas, ignoring whitespace around the separators but not inside the tag.
+                var exactTagPattern = $@"(^|,)\s*{Regex.Escape(tag.Trim())}\s*(,|$)";
                 secretQuery = secretQuery.Where(secret =>
                     secret.Tags != null
-                    && EF.Functions.ILike("," + secret.Tags.Replace(" ", string.Empty) + ",", exactTagPattern));
+                    && Regex.IsMatch(secret.Tags, exactTagPattern, RegexOptions.IgnoreCase));
             }
         }
 
@@ -106,12 +133,10 @@ public class SecretRepository : Repository<Secret>, ISecretRepository
         if (!string.IsNullOrWhiteSpace(createdBy))
         {
             secretQuery = secretQuery.Where(secret =>
-                secret.CreatedBy != null && EF.Functions.ILike(secret.CreatedBy, BuildContainsPattern(createdBy)));
+                secret.CreatedBy != null && EF.Functions.ILike(secret.CreatedBy, BuildContainsPattern(createdBy), LikeEscape));
         }
 
-        return await secretQuery
-            .OrderByDescending(secret => secret.UpdatedAt)
-            .ToListAsync(cancellationToken);
+        return secretQuery.OrderByDescending(secret => secret.UpdatedAt);
     }
 
     /// <summary>

@@ -71,7 +71,7 @@ Lists all secrets the authenticated user has read permission for.
 **Parameters:**
 
 - `pageNumber` (query, int): Page number (default: 1)
-- `pageSize` (query, int): Items per page (default: 50)
+- `pageSize` (query, int): Items per page (default: 50, maximum: 200)
 
 **Response:**
 
@@ -371,7 +371,7 @@ Query audit logs with filtering.
 
 - `actor` (query, string): Filter by user
 - `action` (query, string): Filter by action type (READ, CREATE, UPDATE, DELETE)
-- `resourceId` (query, string): Filter by resource
+- `resource-id` (query, string): Filter by exact resource ID (`resourceId` is still accepted)
 - `result` (query, string): Filter by result (SUCCESS, FAILED)
 - `pageNumber` (query, int): Page number (default: 1)
 - `pageSize` (query, int): Items per page (default: 50)
@@ -416,7 +416,7 @@ Search audit logs with full-text matching plus advanced filters.
 - `action` (query, string): Filter by action type
 - `result` (query, string): Filter by result (SUCCESS, FAILED)
 - `resource-type` (query, string): Filter by resource type
-- `resource-id` (query, string): Filter by resource identifier
+- `resource-id` (query, string): Filter by exact resource identifier
 - `from-date` (query, date): Filter by timestamp lower bound
 - `to-date` (query, date): Filter by timestamp upper bound
 - `pageNumber` (query, int): Page number (default: 1)
@@ -446,7 +446,7 @@ Search secrets and audit logs together with a lightweight AND-based query DSL.
 | Field | Meaning |
 |---|---|
 | `name` | Secret name, supports `*` wildcards |
-| `description` | Secret description full-text filter |
+| `description` | Text contained in the secret description |
 | `tags` | Secret tag filter |
 | `created` | Secret created date range, e.g. `[2026-01-01 TO 2026-01-31]` |
 | `updated` | Secret updated date range |
@@ -465,7 +465,9 @@ curl -H "Authorization: Bearer $TOKEN" \
   "http://localhost:5001/api/search?q=name:%22*password%22%20AND%20tags:production%20AND%20action:CREATE"
 ```
 
-The response contains paginated `secrets` and `auditLogs` sections.
+The response contains paginated `secrets` and `auditLogs` sections. A query that only uses fields of one side leaves the other empty.
+
+Audit fields require the `secret-admin` role (otherwise `403 Forbidden`). Unknown fields, empty values, repeated fields (except `tags`), invalid ranges or dates and unbalanced quotes return `400 Bad Request`. Quote a clause to search for text containing a colon.
 
 ---
 
@@ -667,7 +669,7 @@ List endpoints support cursor-based pagination:
 }
 ```
 
-Use `pageNumber` and `pageSize` to navigate results.
+Use `pageNumber` and `pageSize` to navigate results. `pageSize` is capped at 200.
 
 ---
 

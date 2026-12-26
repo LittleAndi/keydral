@@ -8,6 +8,9 @@ namespace Keydral.Storage.Repositories;
 /// </summary>
 public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
 {
+    // Without an explicit escape character Npgsql emits ESCAPE '', which disables backslash escaping.
+    private const string LikeEscape = @"\";
+
     /// <summary>
     /// Constructor.
     /// </summary>
@@ -144,6 +147,28 @@ public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
         DateTime? toDate,
         int pageNumber, int pageSize, CancellationToken cancellationToken = default)
     {
+        var auditLogQuery = BuildFilteredQuery(query, actor, action, resourceType, resourceId, result, fromDate, toDate);
+
+        var totalCount = await auditLogQuery.CountAsync(cancellationToken);
+        var logs = await auditLogQuery
+            .OrderByDescending(a => a.Timestamp)
+            .Skip((pageNumber - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(cancellationToken);
+
+        return (logs, totalCount);
+    }
+
+    internal IQueryable<AuditLog> BuildFilteredQuery(
+        string? query,
+        string? actor,
+        string? action,
+        string? resourceType,
+        string? resourceId,
+        string? result,
+        DateTime? fromDate,
+        DateTime? toDate)
+    {
         var auditLogQuery = Context.AuditLogs
             .AsNoTracking()
             .AsQueryable();
@@ -155,24 +180,24 @@ public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
             {
                 var searchPattern = BuildContainsPattern(term);
                 auditLogQuery = auditLogQuery.Where(log =>
-                    EF.Functions.ILike(log.Actor, searchPattern)
-                    || EF.Functions.ILike(log.Action, searchPattern)
-                    || EF.Functions.ILike(log.ResourceType, searchPattern)
-                    || EF.Functions.ILike(log.ResourceId, searchPattern)
-                    || EF.Functions.ILike(log.ResourceName, searchPattern)
-                    || (log.ErrorMessage != null && EF.Functions.ILike(log.ErrorMessage, searchPattern))
-                    || (log.Metadata != null && EF.Functions.ILike(log.Metadata, searchPattern)));
+                    EF.Functions.ILike(log.Actor, searchPattern, LikeEscape)
+                    || EF.Functions.ILike(log.Action, searchPattern, LikeEscape)
+                    || EF.Functions.ILike(log.ResourceType, searchPattern, LikeEscape)
+                    || EF.Functions.ILike(log.ResourceId, searchPattern, LikeEscape)
+                    || EF.Functions.ILike(log.ResourceName, searchPattern, LikeEscape)
+                    || (log.ErrorMessage != null && EF.Functions.ILike(log.ErrorMessage, searchPattern, LikeEscape))
+                    || (log.Metadata != null && EF.Functions.ILike(log.Metadata, searchPattern, LikeEscape)));
             }
         }
 
         if (!string.IsNullOrWhiteSpace(actor))
-            auditLogQuery = auditLogQuery.Where(log => EF.Functions.ILike(log.Actor, BuildContainsPattern(actor)));
+            auditLogQuery = auditLogQuery.Where(log => EF.Functions.ILike(log.Actor, BuildContainsPattern(actor), LikeEscape));
         if (!string.IsNullOrWhiteSpace(action))
             auditLogQuery = auditLogQuery.Where(log => log.Action == action);
         if (!string.IsNullOrWhiteSpace(resourceType))
             auditLogQuery = auditLogQuery.Where(log => log.ResourceType == resourceType);
         if (!string.IsNullOrWhiteSpace(resourceId))
-            auditLogQuery = auditLogQuery.Where(log => EF.Functions.ILike(log.ResourceId, BuildContainsPattern(resourceId)));
+            auditLogQuery = auditLogQuery.Where(log => log.ResourceId == resourceId);
         if (!string.IsNullOrWhiteSpace(result))
             auditLogQuery = auditLogQuery.Where(log => log.Result == result);
         if (fromDate.HasValue)
@@ -180,14 +205,7 @@ public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
         if (toDate.HasValue)
             auditLogQuery = auditLogQuery.Where(log => log.Timestamp <= toDate.Value);
 
-        var totalCount = await auditLogQuery.CountAsync(cancellationToken);
-        var logs = await auditLogQuery
-            .OrderByDescending(a => a.Timestamp)
-            .Skip((pageNumber - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
-        return (logs, totalCount);
+        return auditLogQuery;
     }
 
     /// <summary>

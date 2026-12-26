@@ -24,7 +24,7 @@ public static class SearchEndpoints
             .WithMetadata(new EndpointRateLimitPolicy(RateLimitingExtensions.GetAuditLogsPolicy));
     }
 
-    private static async Task<Results<Ok<SearchResultsResponse>, UnauthorizedHttpResult>> Search(
+    private static async Task<Results<Ok<SearchResultsResponse>, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> Search(
         HttpContext context,
         ISecretRepository secretRepository,
         IAuditLogRepository auditLogRepository,
@@ -42,24 +42,43 @@ public static class SearchEndpoints
 
         try
         {
-            var (secretRequest, auditRequest) = SearchQueryParser.Parse(query, pageNumber, pageSize);
-            var response = new SearchResultsResponse();
+            var (safePageNumber, safePageSize) = SearchFilterService.NormalizePaging(pageNumber, pageSize);
+            var search = SearchQueryParser.Parse(query, safePageNumber, safePageSize);
+            var isAdmin = userContext.HasRole("secret-admin");
 
-            var filteredSecretCandidates = await secretRepository.GetSecretsFilteredAsync(
-                secretRequest.Query,
-                secretRequest.NamePattern,
-                secretRequest.Tags,
-                secretRequest.CreatedAfter,
-                secretRequest.CreatedBefore,
-                secretRequest.UpdatedAfter,
-                secretRequest.UpdatedBefore,
-                secretRequest.CreatedBy);
-            var allowedSecrets = await FilterReadableSecretsAsync(filteredSecretCandidates, userContext.Id, policyEngine);
-            var filteredSecrets = allowedSecrets.Select(SearchFilterService.ToSecretListItem);
-            response.Secrets = SearchFilterService.Paginate(filteredSecrets, pageNumber, pageSize);
-
-            if (userContext.HasRole("secret-admin"))
+            // Filtering on audit fields is a request for audit data, so deny it outright.
+            if (search.HasAuditFilters && !isAdmin)
             {
+                return TypedResults.Forbid();
+            }
+
+            var response = new SearchResultsResponse
+            {
+                Secrets = SearchFilterService.Paginate(Enumerable.Empty<SecretListItemResponse>(), safePageNumber, safePageSize),
+                AuditLogs = SearchFilterService.Paginate(Enumerable.Empty<AuditLogResponse>(), safePageNumber, safePageSize)
+            };
+
+            if (search.IncludeSecrets)
+            {
+                var secretRequest = search.Secrets;
+                var candidates = await secretRepository.GetSecretsFilteredAsync(
+                    secretRequest.Query,
+                    secretRequest.NamePattern,
+                    secretRequest.Description,
+                    secretRequest.Tags,
+                    secretRequest.CreatedAfter,
+                    secretRequest.CreatedBefore,
+                    secretRequest.UpdatedAfter,
+                    secretRequest.UpdatedBefore,
+                    secretRequest.CreatedBy);
+                var allowedSecrets = await FilterReadableSecretsAsync(candidates, userContext.Id, policyEngine);
+                response.Secrets = SearchFilterService.Paginate(
+                    allowedSecrets.Select(SearchFilterService.ToSecretListItem), safePageNumber, safePageSize);
+            }
+
+            if (search.IncludeAuditLogs && isAdmin)
+            {
+                var auditRequest = search.AuditLogs;
                 var (auditLogs, totalCount) = await auditLogRepository.GetAuditLogsFilteredAsync(
                     auditRequest.Query,
                     auditRequest.Actor,
@@ -69,18 +88,22 @@ public static class SearchEndpoints
                     auditRequest.Result,
                     auditRequest.FromDate,
                     auditRequest.ToDate,
-                    pageNumber,
-                    pageSize);
+                    safePageNumber,
+                    safePageSize);
                 response.AuditLogs = new PaginatedResponse<AuditLogResponse>
                 {
                     Items = auditLogs.Select(SearchFilterService.ToAuditLogResponse).ToList(),
-                    PageNumber = Math.Max(1, pageNumber),
-                    PageSize = Math.Clamp(pageSize, 1, 200),
+                    PageNumber = safePageNumber,
+                    PageSize = safePageSize,
                     TotalCount = totalCount
                 };
             }
 
             return TypedResults.Ok(response);
+        }
+        catch (BadHttpRequestException ex)
+        {
+            return TypedResults.BadRequest(ex.Message);
         }
         catch (Exception ex)
         {

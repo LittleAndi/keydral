@@ -31,14 +31,14 @@ try
         case "secret":
             if (commandArgs.Length == 0)
             {
-                AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral secret <operation> [options]");
+                AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral secret <operation> [[options]]");
                 AnsiConsole.MarkupLine("");
                 AnsiConsole.MarkupLine("[cyan]Operations:[/]");
                 AnsiConsole.MarkupLine("  [green]list[/]                    List all accessible secrets");
                 AnsiConsole.MarkupLine("  [green]get <name>[/]              Get secret value");
                 AnsiConsole.MarkupLine("  [green]set <name> <value>[/]     Set/update secret");
                 AnsiConsole.MarkupLine("  [green]delete <name>[/]           Delete secret");
-                AnsiConsole.MarkupLine("  [green]search [query][/]          Search secrets");
+                AnsiConsole.MarkupLine("  [green]search [[query]][/]          Search secrets");
                 Environment.Exit(0);
             }
             var secretCmd = new SecretCommand(configManager, commandArgs[0], commandArgs.Skip(1).ToArray());
@@ -48,10 +48,10 @@ try
         case "audit":
             if (commandArgs.Length == 0)
             {
-                AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral audit <operation> [options]");
+                AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral audit <operation> [[options]]");
                 AnsiConsole.MarkupLine("");
                 AnsiConsole.MarkupLine("[cyan]Operations:[/]");
-                AnsiConsole.MarkupLine("  [green]search [query][/]          Search audit logs");
+                AnsiConsole.MarkupLine("  [green]search [[query]][/]          Search audit logs");
                 Environment.Exit(0);
             }
             var auditCmd = new AuditCommand(configManager, commandArgs[0], commandArgs.Skip(1).ToArray());
@@ -70,7 +70,7 @@ try
             break;
 
         default:
-            AnsiConsole.MarkupLine($"[bold red]✗ Unknown command:[/] {command}");
+            AnsiConsole.MarkupLine($"[bold red]✗ Unknown command:[/] {Markup.Escape(command)}");
             ShowHelp();
             Environment.Exit(1);
             break;
@@ -78,7 +78,7 @@ try
 }
 catch (Exception ex)
 {
-    AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {ex.Message}");
+    AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {Markup.Escape(ex.Message)}");
     if (Environment.GetEnvironmentVariable("KEYDRAL_DEBUG") == "1")
     {
         AnsiConsole.WriteException(ex);

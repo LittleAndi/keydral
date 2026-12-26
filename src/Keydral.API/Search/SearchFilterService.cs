@@ -8,10 +8,20 @@ namespace Keydral.API.Search;
 /// </summary>
 public static class SearchFilterService
 {
+    public const int MaxPageSize = 200;
+
+    /// <summary>
+    /// Clamp paging input to values that are safe to send to the database.
+    /// The page number is capped so the row offset cannot overflow.
+    /// </summary>
+    public static (int PageNumber, int PageSize) NormalizePaging(int pageNumber, int pageSize)
+    {
+        return (Math.Clamp(pageNumber, 1, int.MaxValue / MaxPageSize), Math.Clamp(pageSize, 1, MaxPageSize));
+    }
+
     public static PaginatedResponse<T> Paginate<T>(IEnumerable<T> items, int pageNumber, int pageSize)
     {
-        var safePageNumber = Math.Max(1, pageNumber);
-        var safePageSize = Math.Clamp(pageSize, 1, 200);
+        var (safePageNumber, safePageSize) = NormalizePaging(pageNumber, pageSize);
         var materialized = items.ToList();
 
         return new PaginatedResponse<T>
@@ -35,6 +45,7 @@ public static class SearchFilterService
             Description = secret.Description,
             Version = secret.CurrentVersion,
             UpdatedAt = secret.UpdatedAt,
+            CreatedBy = secret.CreatedBy,
             Tags = secret.Tags
         };
     }

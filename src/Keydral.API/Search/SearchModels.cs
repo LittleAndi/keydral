@@ -11,6 +11,8 @@ public sealed class SecretSearchRequest
 
     public string? NamePattern { get; set; }
 
+    public string? Description { get; set; }
+
     public List<string> Tags { get; set; } = [];
 
     public DateTime? CreatedAfter { get; set; }

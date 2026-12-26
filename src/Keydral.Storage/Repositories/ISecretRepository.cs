@@ -24,6 +24,7 @@ public interface ISecretRepository : IRepository<Secret>
     Task<IEnumerable<Secret>> GetSecretsFilteredAsync(
         string? query,
         string? namePattern,
+        string? description,
         IReadOnlyCollection<string>? tags,
         DateTime? createdAfter,
         DateTime? createdBefore,

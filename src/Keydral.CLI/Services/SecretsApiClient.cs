@@ -20,7 +20,7 @@ public class SecretDto
     public string? Description { get; set; }
 
     [JsonPropertyName("tags")]
-    public Dictionary<string, string>? Tags { get; set; }
+    public string? Tags { get; set; }
 
     [JsonPropertyName("createdAt")]
     public DateTime CreatedAt { get; set; }
@@ -151,9 +151,14 @@ public class SecretsApiClient
     private readonly HttpClient _httpClient;
 
     public SecretsApiClient(string apiUrl, string accessToken)
+        : this(apiUrl, accessToken, new HttpClientHandler())
+    {
+    }
+
+    internal SecretsApiClient(string apiUrl, string accessToken, HttpMessageHandler handler)
     {
         _apiUrl = apiUrl.TrimEnd('/');
-        _httpClient = new HttpClient();
+        _httpClient = new HttpClient(handler);
         _httpClient.DefaultRequestHeaders.Authorization =
             new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
     }
@@ -179,64 +184,64 @@ public class SecretsApiClient
     }
 
     /// <summary>
-    /// List all accessible secrets.
+    /// List all accessible secrets, following every page.
     /// </summary>
-    public async Task<PaginatedResponse<SecretListItemDto>?> ListSecretsAsync(int pageNumber = 1, int pageSize = 50)
+    /// <exception cref="InvalidOperationException">A page could not be fetched.</exception>
+    public async Task<List<SecretListItemDto>> ListSecretsAsync()
     {
-        try
-        {
-            var response = await _httpClient.GetAsync(
-                $"{_apiUrl}/api/secrets?pageNumber={pageNumber}&pageSize={pageSize}");
+        const int pageSize = 200;
+        var secrets = new List<SecretListItemDto>();
 
-            if (!response.IsSuccessStatusCode)
-                return null;
-
-            return await System.Text.Json.JsonSerializer.DeserializeAsync<PaginatedResponse<SecretListItemDto>>(
-                await response.Content.ReadAsStreamAsync());
-        }
-        catch
+        for (var pageNumber = 1; ; pageNumber++)
         {
-            return null;
+            var page = await GetPageAsync<SecretListItemDto>($"/api/secrets?pageNumber={pageNumber}&pageSize={pageSize}");
+            secrets.AddRange(page.Items);
+
+            if (page.Items.Count == 0 || secrets.Count >= page.TotalCount)
+            {
+                return secrets;
+            }
         }
     }
 
     /// <summary>
     /// Search secrets using the dedicated search endpoint.
     /// </summary>
-    public async Task<PaginatedResponse<SecretListItemDto>?> SearchSecretsAsync(SecretSearchOptions options)
+    /// <exception cref="InvalidOperationException">The request failed.</exception>
+    public Task<PaginatedResponse<SecretListItemDto>> SearchSecretsAsync(SecretSearchOptions options)
     {
-        try
-        {
-            var response = await _httpClient.GetAsync($"{_apiUrl}{BuildSecretSearchPath(options)}");
-            if (!response.IsSuccessStatusCode)
-                return null;
-
-            return await System.Text.Json.JsonSerializer.DeserializeAsync<PaginatedResponse<SecretListItemDto>>(
-                await response.Content.ReadAsStreamAsync());
-        }
-        catch
-        {
-            return null;
-        }
+        return GetPageAsync<SecretListItemDto>(BuildSecretSearchPath(options));
     }
 
     /// <summary>
     /// Search audit logs using the dedicated search endpoint.
     /// </summary>
-    public async Task<PaginatedResponse<AuditLogListItemDto>?> SearchAuditLogsAsync(AuditSearchOptions options)
+    /// <exception cref="InvalidOperationException">The request failed.</exception>
+    public Task<PaginatedResponse<AuditLogListItemDto>> SearchAuditLogsAsync(AuditSearchOptions options)
+    {
+        return GetPageAsync<AuditLogListItemDto>(BuildAuditSearchPath(options));
+    }
+
+    private async Task<PaginatedResponse<T>> GetPageAsync<T>(string path)
     {
         try
         {
-            var response = await _httpClient.GetAsync($"{_apiUrl}{BuildAuditSearchPath(options)}");
+            using var response = await _httpClient.GetAsync($"{_apiUrl}{path}");
             if (!response.IsSuccessStatusCode)
-                return null;
+            {
+                var detail = await response.Content.ReadAsStringAsync();
+                var hint = response.StatusCode == System.Net.HttpStatusCode.Unauthorized ? " Please run: keydral login" : string.Empty;
+                throw new InvalidOperationException(
+                    $"Request failed: {(int)response.StatusCode} {response.ReasonPhrase}. {detail}{hint}".TrimEnd());
+            }
 
-            return await System.Text.Json.JsonSerializer.DeserializeAsync<PaginatedResponse<AuditLogListItemDto>>(
-                await response.Content.ReadAsStreamAsync());
+            return await System.Text.Json.JsonSerializer.DeserializeAsync<PaginatedResponse<T>>(
+                    await response.Content.ReadAsStreamAsync())
+                ?? throw new InvalidOperationException("The API returned an empty response.");
         }
-        catch
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
-            return null;
+            throw new InvalidOperationException($"Request failed: {ex.Message}", ex);
         }
     }
 

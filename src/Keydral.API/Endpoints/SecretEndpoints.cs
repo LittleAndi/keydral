@@ -103,7 +103,7 @@ public static class SecretEndpoints
     /// <summary>
     /// Search secrets with full-text and advanced filters.
     /// </summary>
-    private static async Task<Results<Ok<PaginatedResponse<SecretListItemResponse>>, UnauthorizedHttpResult>> SearchSecrets(
+    private static async Task<Results<Ok<PaginatedResponse<SecretListItemResponse>>, BadRequest<string>, UnauthorizedHttpResult>> SearchSecrets(
         HttpContext context,
         ISecretRepository secretRepository,
         IRbacPolicyEngine policyEngine,
@@ -146,6 +146,7 @@ public static class SecretEndpoints
             var filteredSecretCandidates = await secretRepository.GetSecretsFilteredAsync(
                 searchRequest.Query,
                 searchRequest.NamePattern,
+                searchRequest.Description,
                 searchRequest.Tags,
                 searchRequest.CreatedAfter,
                 searchRequest.CreatedBefore,
@@ -156,6 +157,10 @@ public static class SecretEndpoints
             var filteredSecrets = allowedSecrets.Select(SearchFilterService.ToSecretListItem);
 
             return TypedResults.Ok(SearchFilterService.Paginate(filteredSecrets, pageNumber, pageSize));
+        }
+        catch (BadHttpRequestException ex)
+        {
+            return TypedResults.BadRequest(ex.Message);
         }
         catch (Exception ex)
         {

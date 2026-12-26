@@ -21,12 +21,12 @@ public static class AuditLogEndpoints
         var group = app.MapGroup("/api/audit-logs")
             .WithTags(TagName);
 
-        group.MapGet("/search", SearchAuditLogs)
+        group.MapGet("/search", QueryAuditLogs)
             .WithName("SearchAuditLogs")
             .WithDescription("Search audit logs with full-text and advanced filters")
             .WithMetadata(new EndpointRateLimitPolicy(RateLimitingExtensions.GetAuditLogsPolicy));
 
-        group.MapGet("/", ListAuditLogs)
+        group.MapGet("/", QueryAuditLogs)
             .WithName("ListAuditLogs")
             .WithDescription("List audit log entries with optional filtering")
             .WithMetadata(new EndpointRateLimitPolicy(RateLimitingExtensions.GetAuditLogsPolicy));
@@ -38,9 +38,10 @@ public static class AuditLogEndpoints
     }
 
     /// <summary>
-    /// List audit log entries with optional filtering and pagination.
+    /// List and search audit log entries with full-text search, filters and pagination.
+    /// Serves both <c>/api/audit-logs</c> and <c>/api/audit-logs/search</c>.
     /// </summary>
-    private static async Task<Results<Ok<PaginatedResponse<AuditLogResponse>>, ForbidHttpResult, UnauthorizedHttpResult>> ListAuditLogs(
+    private static async Task<Results<Ok<PaginatedResponse<AuditLogResponse>>, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> QueryAuditLogs(
         HttpContext context,
         IAuditLogRepository auditLogRepository,
         [FromQuery(Name = "q")] string? query = null,
@@ -48,6 +49,7 @@ public static class AuditLogEndpoints
         [FromQuery] string? action = null,
         [FromQuery(Name = "resource-type")] string? resourceType = null,
         [FromQuery(Name = "resource-id")] string? resourceId = null,
+        [FromQuery(Name = "resourceId")] string? legacyResourceId = null,
         [FromQuery] string? result = null,
         [FromQuery(Name = "from-date")] string? fromDate = null,
         [FromQuery(Name = "to-date")] string? toDate = null,
@@ -65,91 +67,35 @@ public static class AuditLogEndpoints
         {
             var fromDateFilter = ParseUtcDateFilter(fromDate, endOfDay: false);
             var toDateFilter = ParseUtcDateFilter(toDate, endOfDay: true);
+            var (safePageNumber, safePageSize) = SearchFilterService.NormalizePaging(pageNumber, pageSize);
             var (logs, totalCount) = await auditLogRepository.GetAuditLogsFilteredAsync(
                 query,
                 actor,
                 action,
                 resourceType,
-                resourceId,
+                string.IsNullOrWhiteSpace(resourceId) ? legacyResourceId : resourceId,
                 result,
                 fromDateFilter,
                 toDateFilter,
-                pageNumber,
-                pageSize);
+                safePageNumber,
+                safePageSize);
             var response = new PaginatedResponse<AuditLogResponse>
             {
                 Items = logs.Select(SearchFilterService.ToAuditLogResponse).ToList(),
-                PageNumber = Math.Max(1, pageNumber),
-                PageSize = Math.Clamp(pageSize, 1, 200),
+                PageNumber = safePageNumber,
+                PageSize = safePageSize,
                 TotalCount = totalCount
             };
 
             return TypedResults.Ok(response);
         }
-        catch (Exception ex)
+        catch (BadHttpRequestException ex)
         {
-            logger?.LogError(ex, "Error listing audit logs");
-            throw;
-        }
-    }
-
-    /// <summary>
-    /// Search audit log entries with full-text search and advanced filters.
-    /// </summary>
-    private static async Task<Results<Ok<PaginatedResponse<AuditLogResponse>>, ForbidHttpResult, UnauthorizedHttpResult>> SearchAuditLogs(
-        HttpContext context,
-        IAuditLogRepository auditLogRepository,
-        [FromQuery(Name = "q")] string? query = null,
-        [FromQuery] string? actor = null,
-        [FromQuery] string? action = null,
-        [FromQuery(Name = "resource-type")] string? resourceType = null,
-        [FromQuery(Name = "resource-id")] string? resourceId = null,
-        [FromQuery] string? result = null,
-        [FromQuery(Name = "from-date")] string? fromDate = null,
-        [FromQuery(Name = "to-date")] string? toDate = null,
-        [FromQuery] int pageNumber = 1,
-        [FromQuery] int pageSize = 50,
-        ILogger<Program>? logger = null)
-    {
-        var userContext = context.GetUserContext();
-        if (userContext == null)
-        {
-            return TypedResults.Unauthorized();
-        }
-
-        if (!userContext.HasRole("secret-admin"))
-        {
-            return TypedResults.Forbid();
-        }
-
-        try
-        {
-            var fromDateFilter = ParseUtcDateFilter(fromDate, endOfDay: false);
-            var toDateFilter = ParseUtcDateFilter(toDate, endOfDay: true);
-            var (logs, totalCount) = await auditLogRepository.GetAuditLogsFilteredAsync(
-                query,
-                actor,
-                action,
-                resourceType,
-                resourceId,
-                result,
-                fromDateFilter,
-                toDateFilter,
-                pageNumber,
-                pageSize);
-            var response = new PaginatedResponse<AuditLogResponse>
-            {
-                Items = logs.Select(SearchFilterService.ToAuditLogResponse).ToList(),
-                PageNumber = Math.Max(1, pageNumber),
-                PageSize = Math.Clamp(pageSize, 1, 200),
-                TotalCount = totalCount
-            };
-
-            return TypedResults.Ok(response);
+            return TypedResults.BadRequest(ex.Message);
         }
         catch (Exception ex)
         {
-            logger?.LogError(ex, "Error searching audit logs");
+            logger?.LogError(ex, "Error querying audit logs");
             throw;
         }
     }

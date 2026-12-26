@@ -8,10 +8,22 @@ namespace Keydral.API.Search;
 /// </summary>
 public static partial class SearchQueryParser
 {
+    private static readonly HashSet<string> SecretFields =
+        ["name", "description", "tags", "created", "updated", "created-by", "createdby"];
+
+    private static readonly Dictionary<string, string> CanonicalFields = new()
+    {
+        ["createdby"] = "created-by",
+        ["resourcetype"] = "resource-type",
+        ["resourceid"] = "resource-id",
+        ["timestamp"] = "date"
+    };
+
     private static readonly Regex AndSplitter = CreateAndSplitter();
     private static readonly Regex RangeSplitter = CreateRangeSplitter();
 
-    public static (SecretSearchRequest Secrets, AuditLogSearchRequest AuditLogs) Parse(
+    /// <exception cref="BadHttpRequestException">The query contains a clause that cannot be applied.</exception>
+    public static ParsedSearchQuery Parse(
         string query,
         int pageNumber,
         int pageSize)
@@ -29,8 +41,18 @@ public static partial class SearchQueryParser
 
         if (string.IsNullOrWhiteSpace(query))
         {
-            return (secretRequest, auditRequest);
+            return new ParsedSearchQuery(secretRequest, auditRequest, IncludeSecrets: true, IncludeAuditLogs: true, HasAuditFilters: false);
         }
+
+        if (query.Count(character => character == '"') % 2 != 0)
+        {
+            throw new BadHttpRequestException("Unbalanced quotes in search query.");
+        }
+
+        var seenFields = new HashSet<string>();
+        var hasFreeText = false;
+        var hasSecretFilters = false;
+        var hasAuditFilters = false;
 
         foreach (var rawClause in AndSplitter.Split(query))
         {
@@ -40,15 +62,27 @@ public static partial class SearchQueryParser
                 continue;
             }
 
-            var separatorIndex = clause.IndexOf(':');
+            // A clause that starts with a quote is free text, even if it contains a colon.
+            var separatorIndex = clause.StartsWith('"') ? -1 : clause.IndexOf(':');
             if (separatorIndex <= 0)
             {
+                hasFreeText = true;
                 AppendFreeText(secretRequest, auditRequest, Unquote(clause));
                 continue;
             }
 
             var field = clause[..separatorIndex].Trim().ToLowerInvariant();
             var value = clause[(separatorIndex + 1)..].Trim();
+            if (string.IsNullOrWhiteSpace(Unquote(value)))
+            {
+                throw new BadHttpRequestException($"Search field '{field}' needs a value.");
+            }
+
+            // Only tags accumulate; repeating any other field would silently drop the earlier value.
+            if (field != "tags" && !seenFields.Add(CanonicalFields.GetValueOrDefault(field, field)))
+            {
+                throw new BadHttpRequestException($"Search field '{field}' can only be used once.");
+            }
 
             switch (field)
             {
@@ -56,21 +90,16 @@ public static partial class SearchQueryParser
                     secretRequest.NamePattern = Unquote(value);
                     break;
                 case "description":
-                    AppendSecretQuery(secretRequest, Unquote(value));
+                    secretRequest.Description = Unquote(value);
                     break;
                 case "tags":
-                    var tag = Unquote(value);
-                    if (!string.IsNullOrWhiteSpace(tag))
-                    {
-                        secretRequest.Tags.Add(tag);
-                    }
-
+                    secretRequest.Tags.Add(Unquote(value));
                     break;
                 case "created":
-                    ApplyRange(value, assignStart: date => secretRequest.CreatedAfter = date, assignEnd: date => secretRequest.CreatedBefore = date);
+                    ApplyRange(field, value, assignStart: date => secretRequest.CreatedAfter = date, assignEnd: date => secretRequest.CreatedBefore = date);
                     break;
                 case "updated":
-                    ApplyRange(value, assignStart: date => secretRequest.UpdatedAfter = date, assignEnd: date => secretRequest.UpdatedBefore = date);
+                    ApplyRange(field, value, assignStart: date => secretRequest.UpdatedAfter = date, assignEnd: date => secretRequest.UpdatedBefore = date);
                     break;
                 case "created-by":
                 case "createdby":
@@ -95,15 +124,29 @@ public static partial class SearchQueryParser
                     break;
                 case "timestamp":
                 case "date":
-                    ApplyRange(value, assignStart: date => auditRequest.FromDate = date, assignEnd: date => auditRequest.ToDate = date);
+                    ApplyRange(field, value, assignStart: date => auditRequest.FromDate = date, assignEnd: date => auditRequest.ToDate = date);
                     break;
                 default:
-                    AppendFreeText(secretRequest, auditRequest, Unquote(value));
-                    break;
+                    throw new BadHttpRequestException($"Unknown search field '{field}'. Quote the clause to search for it as text.");
+            }
+
+            if (SecretFields.Contains(field))
+            {
+                hasSecretFilters = true;
+            }
+            else
+            {
+                hasAuditFilters = true;
             }
         }
 
-        return (secretRequest, auditRequest);
+        // A side is skipped when the query only filters the other one; otherwise it would return everything.
+        return new ParsedSearchQuery(
+            secretRequest,
+            auditRequest,
+            IncludeSecrets: hasFreeText || hasSecretFilters || !hasAuditFilters,
+            IncludeAuditLogs: hasFreeText || hasAuditFilters || !hasSecretFilters,
+            HasAuditFilters: hasAuditFilters);
     }
 
     private static void AppendFreeText(SecretSearchRequest secretRequest, AuditLogSearchRequest auditRequest, string value)
@@ -139,18 +182,15 @@ public static partial class SearchQueryParser
         return trimmed;
     }
 
-    private static void ApplyRange(string value, Action<DateTime?> assignStart, Action<DateTime?> assignEnd)
+    private static void ApplyRange(string field, string value, Action<DateTime?> assignStart, Action<DateTime?> assignEnd)
     {
         var trimmed = value.Trim();
-        if (!(trimmed.StartsWith('[') && trimmed.EndsWith(']')))
-        {
-            return;
-        }
-
-        var match = RangeSplitter.Match(trimmed[1..^1]);
+        var match = trimmed.StartsWith('[') && trimmed.EndsWith(']')
+            ? RangeSplitter.Match(trimmed[1..^1])
+            : Match.Empty;
         if (!match.Success)
         {
-            return;
+            throw new BadHttpRequestException($"Search field '{field}' needs a range such as [2026-01-01 TO 2026-01-31].");
         }
 
         assignStart(ParseDate(match.Groups["start"].Value, endOfDay: false));
@@ -170,14 +210,28 @@ public static partial class SearchQueryParser
             return dateOnly.ToDateTime(endOfDay ? TimeOnly.MaxValue : TimeOnly.MinValue, DateTimeKind.Utc);
         }
 
-        return DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed)
-            ? DateTime.SpecifyKind(parsed, DateTimeKind.Utc)
-            : null;
+        if (DateTime.TryParse(trimmed, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+        {
+            return DateTime.SpecifyKind(parsed, DateTimeKind.Utc);
+        }
+
+        throw new BadHttpRequestException($"Invalid date '{trimmed}' in search range. Use yyyy-MM-dd.");
     }
 
-    [GeneratedRegex(@"\s+AND\s+", RegexOptions.IgnoreCase)]
+    // Split on AND only outside double quotes (an even number of quotes follows).
+    [GeneratedRegex("""\s+AND\s+(?=(?:[^"]*"[^"]*")*[^"]*$)""", RegexOptions.IgnoreCase)]
     private static partial Regex CreateAndSplitter();
 
     [GeneratedRegex(@"^(?<start>.+?)\s+TO\s+(?<end>.+?)$", RegexOptions.IgnoreCase)]
     private static partial Regex CreateRangeSplitter();
 }
+
+/// <summary>
+/// A parsed DSL query and which result sections it applies to.
+/// </summary>
+public sealed record ParsedSearchQuery(
+    SecretSearchRequest Secrets,
+    AuditLogSearchRequest AuditLogs,
+    bool IncludeSecrets,
+    bool IncludeAuditLogs,
+    bool HasAuditFilters);

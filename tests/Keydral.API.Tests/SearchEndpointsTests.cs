@@ -22,6 +22,7 @@ public class SearchEndpointsTests
             .Setup(repository => repository.GetSecretsFilteredAsync(
                 "postgres",
                 null,
+                null,
                 It.Is<IReadOnlyCollection<string>>(tags => tags.Count == 1 && tags.Contains("production")),
                 null,
                 null,
@@ -130,6 +131,7 @@ public class SearchEndpointsTests
             .Setup(repository => repository.GetSecretsFilteredAsync(
                 null,
                 "*password",
+                null,
                 It.Is<IReadOnlyCollection<string>>(tags => tags.Count == 1 && tags.Contains("production")),
                 null,
                 null,
