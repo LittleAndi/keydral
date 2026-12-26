@@ -73,7 +73,7 @@ The fastest way to start developing Keydral is with .NET Aspire, which orchestra
 
 1. Install [Podman](https://podman.io/docs/installation) (or [Docker](https://docs.docker.com/get-docker/)) and [.NET SDK 10.0](https://dotnet.microsoft.com/download/dotnet/10.0).
    - **Recommended**: [Podman Desktop](https://podman.io/podman-desktop/) for a seamless GUI experience.
-2. Create a master key file outside the repo, and set `Encryption__MasterKeyFilePath` to its path. See [docs/SETUP.md](docs/SETUP.md#option-a-aspire-orchestration-recommended) for the commands.
+2. Create a master key file outside the repo, and set `Encryption__MasterKeyFilePath` to its path. See [docs/SETUP.md](docs/SETUP.md#generate-new-master-key) for the commands.
 3. Clone the repo and start Aspire:
    ```bash
    git clone https://github.com/LittleAndi/keydral.git && cd keydral

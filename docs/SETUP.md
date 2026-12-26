@@ -33,21 +33,14 @@ There are three supported approaches:
 
 2. Create a master key file. The API encrypts secrets with it. Keep it outside the repository and never commit it.
 
-   macOS / Linux / Git Bash:
+   Run the command for your system in [Generate New Master Key](#generate-new-master-key), and then set the path to the file:
 
    ```bash
-   mkdir -p ~/.keydral
-   (umask 077; set -o noclobber; openssl rand -base64 32 > ~/.keydral/master.key)
-   export Encryption__MasterKeyFilePath="$HOME/.keydral/master.key"
+   export Encryption__MasterKeyFilePath="$HOME/.keydral/master.key"   # macOS / Linux
    ```
 
-   PowerShell 7 on Windows:
-
    ```powershell
-   New-Item -ItemType Directory -Force "$HOME/.keydral" | Out-Null
-   $key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-   $key | Out-File -NoClobber "$HOME/.keydral/master.key"
-   $env:Encryption__MasterKeyFilePath = "$HOME/.keydral/master.key"
+   $env:Encryption__MasterKeyFilePath = "$HOME/.keydral/master.key"   # PowerShell 7 on Windows
    ```
 
    Create the file once, and set the variable in every terminal you start Aspire from. If you lose the key, secrets encrypted with it can't be recovered. The API starts and reports healthy without a key file, but storing or reading a secret then fails.
@@ -679,7 +672,14 @@ The `Encryption` section in `appsettings.json` controls envelope encryption beha
 
 ### Master Key
 
-The API encrypts each secret value with its own random data key, and encrypts that data key with the master key. Both encryptions are tied to the ID of the secret, its version number and the ID of the master key. An encrypted value therefore works only in its own row: copied to another secret, or put back after an update, it cannot be decrypted.
+The API encrypts each secret value with its own random data key, and encrypts that data key with the master key. Both encryptions are tied to the ID of the secret, its exact name, its version number and the ID of the master key. A secret cannot be renamed today. Changing the name in the database makes the value unreadable, so a future rename has to encrypt the value again.
+
+This detects some changes made directly in the database, but not all:
+
+- **Detected,** so that reading fails: values, data keys or names moved between secrets, and an older value put back without its version number.
+- **Not detected:** a complete older state of the same secret (the encrypted fields together with `CurrentVersion`), a deleted row, and changes to policies.
+
+Restrict write access to the database for this reason.
 
 **The `EncryptionKeys` table lists the master keys that have protected a secret.** It holds IDs and metadata, never keys. The API adds a row in the same transaction as the first secret that uses a master key. The encrypted data keys are stored with the secrets.
 
@@ -909,10 +909,28 @@ docker-compose logs -f keycloak
 
 ### Generate New Master Key
 
+These commands create a random master key outside the repository. Only you can read the file from the moment it exists, and an existing key is never overwritten.
+
+macOS / Linux:
+
 ```bash
-# Create a secure random master key outside the repository. Refuses to overwrite an existing key.
 mkdir -p ~/.keydral
 (umask 077; set -o noclobber; openssl rand -base64 32 > ~/.keydral/master.key)
+```
+
+PowerShell 7 on Windows. Use this instead of Git Bash, where `umask` does not restrict access to files:
+
+```powershell
+$path = "$HOME/.keydral/master.key"
+New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+$acl = [Security.AccessControl.FileSecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+$key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$file = [IO.FileSystemAclExtensions]::Create($path, 'CreateNew', 'FullControl', 'None', 4096, 'None', $acl)
+$file.Write([Text.Encoding]::ASCII.GetBytes($key))
+$file.Dispose()
 ```
 
 ---

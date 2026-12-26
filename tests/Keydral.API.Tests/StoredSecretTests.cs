@@ -1,15 +1,18 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Keydral.API.Tests.Utilities;
 using Keydral.Encryption;
 using Keydral.Encryption.Configuration;
 using Keydral.Encryption.Extensions;
 using Keydral.Storage.Entities;
+using Keydral.Storage.Repositories;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Keydral.API.Tests;
 
@@ -41,7 +44,7 @@ public abstract class StoredSecretTests
         var newValue = NewValue(string.Concat(Enumerable.Repeat("långt värde 秘密 🔐\n", 10_000)));
 
         var name = await CreateAsync(client, value);
-        var path = $"/api/secrets/{name}";
+        var path = $"/api/secrets/{Uri.EscapeDataString(name)}";
         var first = await ReadAsync(client, name);
         var firstFromOther = await ReadAsync(otherClient, name);
         var (updated, _) = await DatabaseApiFactory.SendAsync(client, "PUT", path, new { value = newValue });
@@ -84,13 +87,63 @@ public abstract class StoredSecretTests
         await StoreFieldsAsync(factory, name, own, own);
         Assert.Equal((value, 1), await ReadAsync(client, name));
 
-        await DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{name}", new { value = otherValue });
+        await DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{Uri.EscapeDataString(name)}", new { value = otherValue });
         var newer = await GetSecretAsync(factory, name);
         foreach (var (copyValue, copyDataKey) in new[] { (true, true), (true, false), (false, true) })
         {
             await StoreFieldsAsync(factory, name, copyValue ? own : newer, copyDataKey ? own : newer);
             await AssertCannotBeReadAsync(factory, client, name);
         }
+    }
+
+    public virtual async Task SecretsWithExchangedNamesCannotBeRead()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var longName = string.Concat(Enumerable.Repeat("nyckel-秘密.", 40))[..256];
+        (string First, string Second)[] pairs =
+        [
+            ("db-password", "api-key"),
+            ("Case-Key", "case-key"),
+            ("café".Normalize(NormalizationForm.FormC), "café".Normalize(NormalizationForm.FormD)),
+            (longName, longName[..^1] + "x")
+        ];
+
+        foreach (var (first, second) in pairs)
+        {
+            await StoreAsync(factory, first, "plaintext first");
+            await StoreAsync(factory, second, "plaintext second");
+            Assert.Equal(("plaintext first", 1), await ReadAsync(client, first));
+            Assert.Equal(("plaintext second", 1), await ReadAsync(client, second));
+
+            await ExchangeNamesAsync(factory, first, second);
+            await AssertCannotBeReadAsync(factory, client, first);
+            await AssertCannotBeReadAsync(factory, client, second);
+
+            await ExchangeNamesAsync(factory, first, second);
+            Assert.Equal(("plaintext first", 1), await ReadAsync(client, first));
+        }
+    }
+
+    /// <summary>
+    /// Documents a limit: nothing in the row shows that a newer version has existed.
+    /// </summary>
+    public virtual async Task CompleteOlderRowCanBeRead()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var value = NewValue("older");
+        var name = await CreateAsync(client, value);
+        var older = await GetSecretAsync(factory, name);
+        await DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{name}", new { value = NewValue("newer") });
+
+        await StoreFieldsAsync(factory, name, older, older);
+        await AssertCannotBeReadAsync(factory, client, name);
+        await using var context = factory.CreateContext();
+        await context.Secrets.ExecuteUpdateAsync(update => update
+            .SetProperty(secret => secret.CurrentVersion, older.CurrentVersion));
+
+        Assert.Equal((value, 1), await ReadAsync(client, name));
     }
 
     public virtual async Task AnotherMasterKeyIsRegisteredAndCannotReadOlderSecrets()
@@ -104,7 +157,7 @@ public abstract class StoredSecretTests
         var newValue = NewValue("new key");
 
         await AssertCannotBeReadAsync(factory, changedClient, name);
-        var (updated, _) = await DatabaseApiFactory.SendAsync(changedClient, "PUT", $"/api/secrets/{name}", new { value = newValue });
+        var (updated, _) = await DatabaseApiFactory.SendAsync(changedClient, "PUT", $"/api/secrets/{Uri.EscapeDataString(name)}", new { value = newValue });
         var afterUpdate = await ReadAsync(changedClient, name);
         await AssertCannotBeReadAsync(factory, client, name);
         await using var context = factory.CreateContext();
@@ -157,7 +210,7 @@ public abstract class StoredSecretTests
 
     protected static async Task<(string? Value, int Version)> ReadAsync(HttpClient client, string name)
     {
-        var (status, body) = await DatabaseApiFactory.SendAsync(client, "GET", $"/api/secrets/{name}");
+        var (status, body) = await DatabaseApiFactory.SendAsync(client, "GET", $"/api/secrets/{Uri.EscapeDataString(name)}");
         Assert.Equal(HttpStatusCode.OK, status);
         var secret = JsonDocument.Parse(body).RootElement;
         return (secret.GetProperty("value").GetString(), secret.GetProperty("version").GetInt32());
@@ -165,7 +218,7 @@ public abstract class StoredSecretTests
 
     protected static async Task AssertCannotBeReadAsync(DatabaseApiFactory factory, HttpClient client, string name)
     {
-        var (status, body) = await DatabaseApiFactory.SendAsync(client, "GET", $"/api/secrets/{name}");
+        var (status, body) = await DatabaseApiFactory.SendAsync(client, "GET", $"/api/secrets/{Uri.EscapeDataString(name)}");
         var entry = (await factory.GetEntriesAsync())[^1];
         var problem = JsonDocument.Parse(body).RootElement;
 
@@ -182,6 +235,41 @@ public abstract class StoredSecretTests
     {
         await using var context = factory.CreateContext();
         return await context.Secrets.AsNoTracking().SingleAsync(secret => secret.Name == name);
+    }
+
+    /// <summary>
+    /// Store a secret with a chosen name, which the API cannot do yet.
+    /// </summary>
+    protected static async Task StoreAsync(DatabaseApiFactory factory, string name, string value)
+    {
+        var id = Guid.NewGuid();
+        var encrypted = await factory.Services.GetRequiredService<IEncryptionService>()
+            .EncryptAsync(value, new EncryptionContext(id, name, 1));
+        using var scope = factory.Services.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<ISecretRepository>().AddWithAuditAsync(
+            new Secret
+            {
+                Id = id,
+                Name = name,
+                EncryptedValue = encrypted.EncryptedData,
+                EncryptedDataKey = encrypted.EncryptedDataKey,
+                InitializationVector = encrypted.InitializationVector,
+                AuthenticationTag = encrypted.AuthenticationTag,
+                KeyInitializationVector = encrypted.KeyInitializationVector,
+                KeyAuthenticationTag = encrypted.KeyAuthenticationTag,
+                EncryptionKeyId = encrypted.EncryptionKeyId
+            },
+            new AuditLog { Action = "CREATE", ResourceType = "Secret", ResourceId = name, Actor = "test", Result = "SUCCESS" });
+    }
+
+    private static async Task ExchangeNamesAsync(DatabaseApiFactory factory, string first, string second)
+    {
+        await using var context = factory.CreateContext();
+        foreach (var (from, to) in new[] { (first, "temporary"), (second, first), ("temporary", second) })
+        {
+            Assert.Equal(1, await context.Secrets.Where(secret => secret.Name == from)
+                .ExecuteUpdateAsync(update => update.SetProperty(secret => secret.Name, to)));
+        }
     }
 
     private static async Task StoreFieldsAsync(DatabaseApiFactory factory, string name, Secret value, Secret dataKey)
@@ -220,6 +308,12 @@ public class SqliteStoredSecretTests : StoredSecretTests
 
     [Fact]
     public override Task ValuesOfAnotherSecretOrVersionCannotBeRead() => base.ValuesOfAnotherSecretOrVersionCannotBeRead();
+
+    [Fact]
+    public override Task SecretsWithExchangedNamesCannotBeRead() => base.SecretsWithExchangedNamesCannotBeRead();
+
+    [Fact]
+    public override Task CompleteOlderRowCanBeRead() => base.CompleteOlderRowCanBeRead();
 
     [Fact]
     public override Task AnotherMasterKeyIsRegisteredAndCannotReadOlderSecrets() =>
@@ -262,11 +356,42 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
     public override Task ValuesOfAnotherSecretOrVersionCannotBeRead() => base.ValuesOfAnotherSecretOrVersionCannotBeRead();
 
     [PostgreSqlFact]
+    public override Task SecretsWithExchangedNamesCannotBeRead() => base.SecretsWithExchangedNamesCannotBeRead();
+
+    [PostgreSqlFact]
+    public override Task CompleteOlderRowCanBeRead() => base.CompleteOlderRowCanBeRead();
+
+    [PostgreSqlFact]
     public override Task AnotherMasterKeyIsRegisteredAndCannotReadOlderSecrets() =>
         base.AnotherMasterKeyIsRegisteredAndCannotReadOlderSecrets();
 
     [PostgreSqlFact]
     public override Task FailedFirstCreateRegistersNoMasterKey() => base.FailedFirstCreateRegistersNoMasterKey();
+
+    [PostgreSqlFact]
+    public async Task NamesMustMatchExactlyAlsoIfTheDatabaseIgnoresCase()
+    {
+        await using var factory = await CreateFactoryAsync();
+        await using (var context = factory.CreateContext())
+        {
+            await context.Database.ExecuteSqlAsync(
+                $"""
+                CREATE COLLATION ignore_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+                ALTER TABLE "Secrets" ALTER COLUMN "Name" TYPE character varying(256) COLLATE ignore_case;
+                """);
+        }
+
+        using var client = CreateWriter(factory);
+        await StoreAsync(factory, "db-password", "plaintext");
+        await using var check = factory.CreateContext();
+
+        var (read, _) = await DatabaseApiFactory.SendAsync(client, "GET", "/api/secrets/DB-password");
+        var (updated, _) = await DatabaseApiFactory.SendAsync(client, "PUT", "/api/secrets/DB-password", new { value = "changed" });
+
+        Assert.True(await check.Secrets.AnyAsync(secret => secret.Name == "DB-password"));
+        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.NotFound), (read, updated));
+        Assert.Equal(("plaintext", 1), await ReadAsync(client, "db-password"));
+    }
 
     [PostgreSqlFact]
     public async Task SimultaneousFirstCreatesFromTwoInstancesSucceed()
@@ -297,7 +422,7 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
         var values = new[] { NewValue("left"), NewValue("right") };
 
         var answers = await Task.WhenAll(values.Select(value =>
-            DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{name}", new { value })));
+            DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{Uri.EscapeDataString(name)}", new { value })));
         var saved = Array.FindIndex(answers, answer => answer.Status == HttpStatusCode.OK);
         var entries = await factory.GetEntriesAsync();
 

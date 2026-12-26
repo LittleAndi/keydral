@@ -53,7 +53,7 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
         {
             throw new InvalidOperationException(
                 $"Master key file not found at: {_keyFilePath}. " +
-                "Use GenerateMasterKeyFileAsync() to create one.");
+                "To create one, see \"Generate New Master Key\" in docs/SETUP.md.");
         }
 
         try
@@ -105,57 +105,6 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
         {
             return Task.FromResult(false);
         }
-    }
-
-    /// <summary>
-    /// Generate a new master key and save it to the file.
-    /// Use this to initialize the key file for the first time.
-    /// </summary>
-    public static async Task GenerateMasterKeyFileAsync(string keyFilePath)
-    {
-        if (string.IsNullOrWhiteSpace(keyFilePath))
-            throw new ArgumentException("Key file path cannot be empty", nameof(keyFilePath));
-
-        // Create directory if it doesn't exist
-        var directory = Path.GetDirectoryName(keyFilePath);
-        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        // Don't overwrite existing key
-        if (File.Exists(keyFilePath))
-        {
-            throw new InvalidOperationException(
-                $"Master key file already exists at: {keyFilePath}. " +
-                "Delete it manually if you want to generate a new key.");
-        }
-
-        // Generate a new 256-bit key
-        using var rng = RandomNumberGenerator.Create();
-        var keyBytes = new byte[32];
-        rng.GetBytes(keyBytes);
-
-        // Save as base64
-        var keyContent = Convert.ToBase64String(keyBytes);
-        CryptographicOperations.ZeroMemory(keyBytes);
-
-        // Write with restricted permissions
-        await File.WriteAllTextAsync(keyFilePath, keyContent);
-
-        // Set file permissions to read-only for current user (Windows)
-#pragma warning disable CA1416 // Suppress platform-specific warning
-        try
-        {
-            var fileInfo = new FileInfo(keyFilePath);
-            var fileSecurity = fileInfo.GetAccessControl();
-            // Further permission restrictions would be applied here in production
-        }
-        catch
-        {
-            // Non-critical error; key is still usable
-        }
-#pragma warning restore CA1416
     }
 
     /// <summary>

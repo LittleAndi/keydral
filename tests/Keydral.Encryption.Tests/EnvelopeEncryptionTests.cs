@@ -1,3 +1,4 @@
+using System.Text;
 using Keydral.Encryption.Models;
 using Keydral.Encryption.Configuration;
 using Keydral.Encryption.Extensions;
@@ -12,7 +13,7 @@ namespace Keydral.Encryption.Tests;
 /// </summary>
 public class EnvelopeEncryptionTests
 {
-    private static readonly EncryptionContext Context = new(Guid.Parse("00112233-4455-6677-8899-aabbccddeeff"), 7);
+    private static readonly EncryptionContext Context = new(Guid.Parse("00112233-4455-6677-8899-aabbccddeeff"), "Team/nyckel-åäö", 7);
 
     private readonly IMasterKeyProvider _masterKeyProvider;
     private readonly IEncryptionService _encryptionService;
@@ -131,8 +132,56 @@ public class EnvelopeEncryptionTests
 
         await Assert.ThrowsAsync<ArgumentNullException>(() => _encryptionService.EncryptAsync("value", null!));
         await Assert.ThrowsAsync<ArgumentNullException>(() => _encryptionService.DecryptAsync(encrypted, null!));
-        Assert.Throws<ArgumentException>(() => new EncryptionContext(Guid.Empty, 1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => new EncryptionContext(Guid.NewGuid(), 0));
+        Assert.Throws<ArgumentException>(() => new EncryptionContext(Guid.Empty, "name", 1));
+        Assert.Throws<ArgumentNullException>(() => new EncryptionContext(Guid.NewGuid(), null!, 1));
+        Assert.Throws<ArgumentException>(() => new EncryptionContext(Guid.NewGuid(), "", 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new EncryptionContext(Guid.NewGuid(), "name", 0));
+
+        // Half of a surrogate pair is not valid Unicode.
+        Assert.ThrowsAny<ArgumentException>(() => new EncryptionContext(Guid.NewGuid(), "🔐"[..1], 1));
+    }
+
+    [Fact]
+    public void AssociatedData_IsUnambiguous()
+    {
+        var id = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");
+        var keyId = Guid.Parse("a0a1a2a3-a4a5-a6a7-a8a9-aaabacadaeaf");
+
+        var data = new EncryptionContext(id, "Aå", 7).ToAssociatedData("xy", keyId);
+        byte[][] others =
+        [
+            // The first bytes of a field moved to the end of the field before it, or the other way around.
+            new EncryptionContext(id, "Aå", 7).ToAssociatedData("x", keyId),
+            new EncryptionContext(id, "yAå", 7).ToAssociatedData("x", keyId),
+            new EncryptionContext(id, "å", 7).ToAssociatedData("xyA", keyId),
+            new EncryptionContext(id, "å", 7).ToAssociatedData("xy", keyId),
+            new EncryptionContext(id, "Aå", 7 << 8).ToAssociatedData("xy", keyId),
+            new EncryptionContext(keyId, "Aå", 7).ToAssociatedData("xy", id)
+        ];
+
+        Assert.Equal(
+            "02" + "7879" + "01" + "00112233445566778899AABBCCDDEEFF" + "00000007"
+            + "A0A1A2A3A4A5A6A7A8A9AAABACADAEAF" + "00000003" + "41C3A5",
+            Convert.ToHexString(data));
+        Assert.Equal(others.Length + 1, others.Append(data).Select(Convert.ToHexString).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task Decrypt_ForAnotherName_Fails()
+    {
+        var name = "Café-" + new string('n', 100_000);
+        var encrypted = await _encryptionService.EncryptAsync("value", WithName(name));
+
+        Assert.Equal("value", await _encryptionService.DecryptAsync(encrypted, WithName(name)));
+        foreach (var other in new[]
+        {
+            name.ToLowerInvariant(), name.Normalize(NormalizationForm.FormD), name + "n", name[..^1], name + " ", "other"
+        })
+        {
+            await AssertCannotDecryptAsync(encrypted, WithName(other));
+        }
+
+        static EncryptionContext WithName(string name) => new(Context.SecretId, name, Context.Version);
     }
 
     /// <summary>
@@ -145,9 +194,9 @@ public class EnvelopeEncryptionTests
             encryptedData: "C2dN3kgsnf+IOscruWKOICji",
             encryptedDataKey: "V+LHFkygTkH8fU0zNEp89/tfveiltiDry+I916E0wA4=",
             initializationVector: "AgICAgICAgICAgIC",
-            authenticationTag: "Wp2Yjc6xjUDAbGPOB/nx1g==",
+            authenticationTag: "eWvtEWbSBXDE1/iW4vCIqg==",
             keyInitializationVector: "AQEBAQEBAQEBAQEB",
-            keyAuthenticationTag: "IdcSgfNbdf9+Y/lzB6x/kA==",
+            keyAuthenticationTag: "PLi1tdTH2aO8btbzEWFw4g==",
             encryptionKeyId: Guid.Parse("ca2a2584-c964-163e-d49c-f2a58d210dd3"));
 
         Assert.Equal("fixed value åäö", await _encryptionService.DecryptAsync(stored, Context));
@@ -158,9 +207,9 @@ public class EnvelopeEncryptionTests
     {
         var encrypted = await _encryptionService.EncryptAsync("value", Context);
 
-        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Guid.NewGuid(), Context.Version));
-        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Context.SecretId, Context.Version + 1));
-        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Context.SecretId, Context.Version - 1));
+        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Guid.NewGuid(), Context.Name, Context.Version));
+        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Context.SecretId, Context.Name, Context.Version + 1));
+        await AssertCannotDecryptAsync(encrypted, new EncryptionContext(Context.SecretId, Context.Name, Context.Version - 1));
     }
 
     [Theory]
@@ -170,7 +219,7 @@ public class EnvelopeEncryptionTests
     public async Task Decrypt_WithFieldsOfAnotherSecret_Fails(bool value, bool dataKey)
     {
         var own = await _encryptionService.EncryptAsync("value", Context);
-        var other = await _encryptionService.EncryptAsync("value", new EncryptionContext(Guid.NewGuid(), Context.Version));
+        var other = await _encryptionService.EncryptAsync("value", new EncryptionContext(Guid.NewGuid(), Context.Name, Context.Version));
 
         var mixed = Combine(value ? other : own, dataKey ? other : own);
 
@@ -257,6 +306,16 @@ public class EnvelopeEncryptionTests
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public async Task MissingMasterKeyFile_PointsToTheDocumentation()
+    {
+        var provider = new FileBasedMasterKeyProvider(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString()));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.GetMasterKeyAsync());
+
+        Assert.Contains("docs/SETUP.md", exception.Message);
     }
 
     [Fact]

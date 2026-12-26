@@ -157,7 +157,7 @@ Retrieve a specific secret by name with decrypted value.
 
 - `404 Not Found`: Secret not found
 - `403 Forbidden`: User lacks read permission. The answer is the same whether or not the secret exists
-- `500 Internal Server Error` with the title `The stored value cannot be decrypted`: The API uses another master key than the one that protects the secret, or the stored data is damaged. The application log has the reason. See [Master Key](../SETUP.md#master-key)
+- `500 Internal Server Error` with the title `The stored value cannot be decrypted`: The API uses another master key than the one that protects the secret, or the stored data is damaged or was changed directly in the database. The application log has the reason. See [Master Key](../SETUP.md#master-key)
 - `503 Service Unavailable`: The read could not be recorded in the [audit log](#what-is-recorded), so the value is not returned
 
 ---

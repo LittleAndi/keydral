@@ -103,7 +103,7 @@ public sealed class SqliteApiFactory : DatabaseApiFactory
     {
         const int version = 3;
         var encrypted = await Services.GetRequiredService<IEncryptionService>()
-            .EncryptAsync(SecretValue, new EncryptionContext(SecretId, version));
+            .EncryptAsync(SecretValue, new EncryptionContext(SecretId, SecretName, version));
 
         await using var context = CreateContext();
         context.EncryptionKeys.Add(new EncryptionKey

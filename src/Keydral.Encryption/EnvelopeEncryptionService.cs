@@ -165,7 +165,7 @@ public class EnvelopeEncryptionService : IEncryptionService
             // Wrong base64, wrong lengths and failed authentication all mean the same: this is not the value
             // that was stored for this version of the secret.
             throw new SecretDecryptionException(
-                $"The stored value is damaged, or does not belong to version {context.Version} of secret {context.SecretId}", ex);
+                $"The stored value is damaged, or does not belong to version {context.Version} of secret {context.SecretId} with its current name", ex);
         }
         finally
         {

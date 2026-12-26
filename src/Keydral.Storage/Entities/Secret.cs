@@ -13,7 +13,8 @@ public class Secret
 
     /// <summary>
     /// Human-readable name/path of the secret (e.g., "db-password", "team-a/api-key").
-    /// Must be unique.
+    /// Must be unique. The encrypted value is tied to the name, so changing the name requires encrypting
+    /// the value again.
     /// </summary>
     public string Name { get; set; } = string.Empty;
 

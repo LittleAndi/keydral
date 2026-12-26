@@ -10,6 +10,7 @@ using Keydral.API.Search;
 using Keydral.Core.Authorization;
 using Keydral.Core.Authentication;
 using Keydral.Encryption;
+using Keydral.Storage.Entities;
 using Keydral.Storage.Repositories;
 using System.Globalization;
 
@@ -209,7 +210,7 @@ public static class SecretEndpoints
                 return TypedResults.Forbid();
             }
 
-            var secret = await secretRepository.GetByNameAsync(name);
+            var secret = await FindSecretAsync(secretRepository, name);
             if (secret == null || secret.IsDeleted)
             {
                 auditTrail.FailureReason = SecretNotFound;
@@ -227,7 +228,7 @@ public static class SecretEndpoints
                     secret.KeyAuthenticationTag ?? string.Empty,
                     secret.EncryptionKeyId
                 ),
-                new EncryptionContext(secret.Id, secret.CurrentVersion));
+                new EncryptionContext(secret.Id, secret.Name, secret.CurrentVersion));
 
             // Must succeed before the value leaves the API.
             await auditTrail.RecordReadAsync(secret.Id);
@@ -310,10 +311,10 @@ public static class SecretEndpoints
             var secretId = Guid.NewGuid();
             const int firstVersion = 1;
             var encryptedSecret = await encryptionService.EncryptAsync(
-                request.Value, new EncryptionContext(secretId, firstVersion));
+                request.Value, new EncryptionContext(secretId, tempName, firstVersion));
 
             // Create database record
-            var secret = new Storage.Entities.Secret
+            var secret = new Secret
             {
                 Id = secretId,
                 Name = tempName,
@@ -394,7 +395,7 @@ public static class SecretEndpoints
                 return TypedResults.Forbid();
             }
 
-            var secret = await secretRepository.GetByNameAsync(name);
+            var secret = await FindSecretAsync(secretRepository, name);
             if (secret == null || secret.IsDeleted)
             {
                 auditTrail.FailureReason = SecretNotFound;
@@ -410,7 +411,7 @@ public static class SecretEndpoints
             // Encrypt the new value
             var newVersion = secret.CurrentVersion + 1;
             var encryptedSecret = await encryptionService.EncryptAsync(
-                request.Value, new EncryptionContext(secret.Id, newVersion));
+                request.Value, new EncryptionContext(secret.Id, secret.Name, newVersion));
 
             // Update secret
             secret.EncryptedValue = encryptedSecret.EncryptedData;
@@ -489,7 +490,7 @@ public static class SecretEndpoints
                 return TypedResults.Forbid();
             }
 
-            var secret = await secretRepository.GetByNameAsync(name);
+            var secret = await FindSecretAsync(secretRepository, name);
             if (secret == null || secret.IsDeleted)
             {
                 auditTrail.FailureReason = SecretNotFound;
@@ -550,7 +551,7 @@ public static class SecretEndpoints
                 return TypedResults.Forbid();
             }
 
-            var secret = await secretRepository.GetByNameAsync(name);
+            var secret = await FindSecretAsync(secretRepository, name);
             if (secret == null)
                 return TypedResults.Ok(new List<SecretVersionResponse>());
 
@@ -606,7 +607,7 @@ public static class SecretEndpoints
                 return TypedResults.Forbid();
             }
 
-            var secret = await secretRepository.GetByNameAsync(name);
+            var secret = await FindSecretAsync(secretRepository, name);
             if (secret == null || secret.IsDeleted)
             {
                 auditTrail.FailureReason = SecretNotFound;
@@ -624,6 +625,16 @@ public static class SecretEndpoints
             logger.LogError(ex, "Error restoring secret {Name} to version {Version}", name, version);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Load the secret with exactly this name, which is the name that access was checked for. The database
+    /// may compare names in another way, for example without regard to case.
+    /// </summary>
+    private static async Task<Secret?> FindSecretAsync(ISecretRepository secretRepository, string name)
+    {
+        var secret = await secretRepository.GetByNameAsync(name);
+        return string.Equals(secret?.Name, name, StringComparison.Ordinal) ? secret : null;
     }
 
     private static List<string> ParseCsv(string? value)
