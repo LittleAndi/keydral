@@ -2,6 +2,7 @@ using Keydral.API.Authentication;
 using Keydral.API.Middleware;
 using Keydral.API.Endpoints;
 using Keydral.API.Auditing;
+using Keydral.API.Networking;
 using Keydral.API.RateLimiting;
 using Keydral.Core.Extensions;
 using Keydral.Storage;
@@ -88,6 +89,9 @@ builder.Services.AddAuthenticationAndAuthorization();
 // Add audit logging
 builder.Services.AddAuditLogging(builder.Configuration);
 
+// Trust X-Forwarded-For from configured reverse proxies only (none by default)
+builder.Services.AddTrustedProxies(builder.Configuration);
+
 // Add rate limiting (per-IP DDoS protection + per-user per-endpoint quotas)
 builder.Services.AddApiRateLimiting(builder.Configuration);
 
@@ -111,10 +115,13 @@ if (app.Environment.IsDevelopment())
     app.MapScalarApiReference().AllowAnonymous();
 }
 
+// Resolve the client address first: the per-IP limit and audit logging both use it.
+app.UseTrustedProxies();
+
 app.UseHttpsRedirection();
 
-// Per-IP limit first, so that it covers every request, including those that fail authentication.
-// Requests rejected here get no audit entry; PerIpRejectionSummary logs a periodic count instead.
+// Per-IP limit before audit logging and authentication, so that it covers every request,
+// including those that fail authentication. Requests rejected here get no audit entry; PerIpRejectionSummary logs a periodic count instead.
 app.UsePerIpRateLimit();
 
 // Audit logging middleware (before authentication for complete tracing)

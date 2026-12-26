@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using Keydral.API.RateLimiting;
@@ -218,9 +219,12 @@ internal sealed class PerIpTestFactory(
     Action<IServiceCollection>? configureServices = null) : WebApplicationFactory<Program>
 {
     private const string AddressHeader = "X-Test-Address";
-    private int _auditEntryCount;
+    private readonly ConcurrentQueue<string?> _auditAddresses = new();
 
-    public int AuditEntryCount => Volatile.Read(ref _auditEntryCount);
+    public int AuditEntryCount => _auditAddresses.Count;
+
+    /// <summary>Source address of each audit entry, in order.</summary>
+    public List<string?> AuditAddresses => [.. _auditAddresses];
 
     public HttpClient CreateClientFrom(string address, string? bearerToken = null)
     {
@@ -253,11 +257,12 @@ internal sealed class PerIpTestFactory(
             var auditRepository = new Mock<IAuditLogRepository>();
             auditRepository
                 .Setup(repository => repository.AddAsync(It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()))
-                .Callback(() => Interlocked.Increment(ref _auditEntryCount));
+                .Callback((AuditLog entry, CancellationToken _) => _auditAddresses.Enqueue(entry.SourceIp));
             services.RemoveAll<IAuditLogRepository>();
             services.AddScoped(_ => auditRepository.Object);
 
-            services.AddSingleton<IStartupFilter, SourceAddressStartupFilter>();
+            // First, so that the address is set before middleware added by the framework runs.
+            services.Insert(0, ServiceDescriptor.Singleton<IStartupFilter, SourceAddressStartupFilter>());
             configureServices?.Invoke(services);
         });
     }

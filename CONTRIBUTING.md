@@ -157,6 +157,7 @@ When modifying or adding an `Options` class, update `appsettings.json` (and any 
 | `Keycloak`          | `KeycloakOptions`          | `Validate()` on startup  |
 | `Encryption`        | `EncryptionOptions`        | `Validate()` on startup  |
 | `AuditLogging`      | `AuditLoggingOptions`      | Bound via `Configure<T>` |
+| `ReverseProxy`      | `ReverseProxyOptions`      | Validated on startup     |
 | `ConnectionStrings` | Consumed by `AddDbContext` | EF startup               |
 
 **`Keycloak` section shape** (matches `KeycloakOptions`):

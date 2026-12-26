@@ -582,7 +582,7 @@ The limit is applied before authentication and audit logging, so requests that f
 
 Requests rejected by this limit are not written to the audit log. The API counts them and writes a summary to the application log at most once a minute, and once more at shutdown. The summary has the total number of rejected requests and up to ten source addresses with their counts.
 
-The source address is the address of the network connection. Behind a reverse proxy or ingress, all clients share the proxy's address and therefore one limit.
+The source address is the address of the network connection, and `X-Forwarded-For` is ignored. Behind a reverse proxy or ingress, all clients then share the proxy's address and therefore one limit. To give each client its own limit, list the proxies (see below).
 
 Trusted source IPs (internal services, monitoring agents) can be whitelisted in `appsettings.json`:
 
@@ -593,6 +593,23 @@ Trusted source IPs (internal services, monitoring agents) can be whitelisted in 
 ```
 
 Each entry is one complete IPv4 or IPv6 address and whitelists only that address, not its /64 network. IPv4 entries also match when the server reports the client as `::ffff:10.0.0.1`. The API does not start if an entry is not a valid address.
+
+#### Trusted proxies
+
+If the API runs behind a reverse proxy, list the proxy's own addresses. Entries are single addresses or CIDR networks. The list is empty by default.
+
+```json
+"ReverseProxy": {
+  "TrustedProxies": ["10.0.0.5", "10.0.1.0/28"]
+}
+```
+
+- For requests from a listed proxy, the API takes the client address from `X-Forwarded-For`. The per-IP limit, `WhitelistedIPs` and the audit log's source address all use it. The header is ignored for all other senders.
+- The header is read from right to left. The first address that is not a listed proxy is the client, and values to the left of it are ignored. If there are several proxies in a row, list all of them.
+- The proxy must append the address of its client to the header or overwrite the header. It must not pass it on unchanged.
+- List only proxies. Any machine in a listed network can choose the client address that the API sees.
+- The API does not start if an entry is invalid or covers all addresses (`/0`).
+- `ASPNETCORE_FORWARDEDHEADERS_ENABLED` does not make the API trust `X-Forwarded-For`. Only this list does.
 
 ### Per-User Per-Endpoint Limits
 
