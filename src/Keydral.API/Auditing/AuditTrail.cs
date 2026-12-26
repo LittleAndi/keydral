@@ -17,7 +17,8 @@ namespace Keydral.API.Auditing;
 /// It records a success itself, before it answers: with <see cref="RecordReadAsync"/> before a secret value
 /// is returned, or with <see cref="SaveChangeAsync"/>, which stores a change and its entry in one transaction.
 /// Every other outcome is recorded by <see cref="AuditLoggingMiddleware"/>, which knows the final status code.
-/// A request therefore has one entry. It has a second one only if it ends in another way than was recorded.
+/// A request therefore has one entry. It has a second one only if it ends in another way than was recorded,
+/// or if an entry was stored although saving it seemed to fail.
 ///
 /// Apart from the entries stored with a change, entries are saved through a DbContext of their own. They are
 /// not affected by a failed operation, and never save pending changes of the request.
@@ -45,7 +46,6 @@ public sealed class AuditTrail
     private string _resourceName = string.Empty;
     private Dictionary<string, object?>? _metadata;
     private int? _recordedStatus;
-    private bool _saveFailed;
 
     public AuditTrail(IHttpContextAccessor httpContextAccessor, IServiceScopeFactory scopeFactory, ILogger<AuditTrail> logger)
     {
@@ -134,12 +134,13 @@ public sealed class AuditTrail
 
     /// <summary>
     /// Record how the request ended, unless that is already recorded. A failure to save the entry is
-    /// only logged: nothing that depends on the entry is left to protect at this point. If an entry of
-    /// this request could not be saved before, that is already logged, and the client does not wait again.
+    /// only logged: nothing that depends on the entry is left to protect at this point.
+    /// This is also done after an entry could not be saved. The audit log may work again, and an entry
+    /// can have been stored although saving it seemed to fail.
     /// </summary>
     public async Task CompleteAsync(int statusCode, string? error)
     {
-        if (_saveFailed || _recordedStatus == statusCode)
+        if (_recordedStatus == statusCode)
             return;
 
         var reason = error ?? FailureReason;
@@ -166,7 +167,6 @@ public sealed class AuditTrail
         }
         catch (Exception ex)
         {
-            _saveFailed = true;
             LogNotSaved(ex, entry);
             throw new AuditUnavailableException(ex);
         }

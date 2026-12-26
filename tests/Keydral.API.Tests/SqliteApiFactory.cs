@@ -64,6 +64,16 @@ public sealed class SqliteApiFactory : KeydralApiFactory
     /// </summary>
     public void BeforeNextSave(Func<Task> action) => _saves.BeforeNext = action;
 
+    /// <summary>
+    /// Make the next saves fail before anything is stored.
+    /// </summary>
+    public void FailNextSaves(int count) => _saves.FailuresLeft = count;
+
+    /// <summary>
+    /// Make the next save fail after its data is stored, as if the database's answer was lost.
+    /// </summary>
+    public void LoseNextSaveResult() => _saves.LoseNextResult = true;
+
     public Policy StoredPolicy { get; } = new()
     {
         Name = "everyone-reads-shared",
@@ -215,6 +225,10 @@ public sealed class SqliteApiFactory : KeydralApiFactory
 
         public Func<Task>? BeforeNext;
 
+        public int FailuresLeft { get; set; }
+
+        public bool LoseNextResult { get; set; }
+
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
@@ -222,7 +236,25 @@ public sealed class SqliteApiFactory : KeydralApiFactory
             if (Interlocked.Exchange(ref BeforeNext, null) is { } action)
                 await action();
 
+            if (FailuresLeft > 0)
+            {
+                FailuresLeft--;
+                throw new TimeoutException("internal-detail");
+            }
+
             return result;
+        }
+
+        public override ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (LoseNextResult)
+            {
+                LoseNextResult = false;
+                throw new TimeoutException("internal-detail");
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 }

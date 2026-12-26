@@ -356,11 +356,11 @@ public class AuditEntriesTests
     }
 
     [Theory]
-    [InlineData("read", new[] { 5 })]
-    [InlineData("update", new[] { 0, 5 })]
-    [InlineData("delete", new[] { 0, 5 })]
-    [InlineData("policy-update", new[] { 0, 5 })]
-    public async Task AuditStoreFails_EntryIsTriedOnceWithAShortTimeout(string operation, int[] expectedTimeouts)
+    [InlineData("read", new[] { 5, 5 })]
+    [InlineData("update", new[] { 0, 5, 5 })]
+    [InlineData("delete", new[] { 0, 5, 5 })]
+    [InlineData("policy-update", new[] { 0, 5, 5 })]
+    public async Task AuditStoreFails_SeparateEntriesHaveAShortTimeout(string operation, int[] expectedTimeouts)
     {
         using var factory = await CreateFactoryAsync();
         using var client = CreateAllowedClient(operation, factory);
@@ -370,6 +370,61 @@ public class AuditEntriesTests
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
         Assert.Equal(expectedTimeouts, factory.SaveTimeouts.Select(timeout => timeout ?? 0));
+    }
+
+    [Fact]
+    public async Task AuditStoreRecovers_RefusedReadHasOneFailedEntry()
+    {
+        using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        factory.FailNextSaves(1);
+
+        var (status, body) = await SendAsync("read", factory, client);
+        var entry = Assert.Single(await factory.GetEntriesAsync());
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        AssertIsAuditUnavailable(body);
+        Assert.Equal(("READ", "FAILED", (int?)503, WriterId), (entry.Action, entry.Result, entry.StatusCode, entry.UserId.ToString()));
+    }
+
+    [Fact]
+    public async Task ReadEntryIsStoredButSavingItFails_RefusalIsRecordedToo()
+    {
+        using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        factory.LoseNextSaveResult();
+
+        var (status, body) = await SendAsync("read", factory, client);
+        var entries = await factory.GetEntriesAsync();
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        AssertIsAuditUnavailable(body);
+        Assert.Equal(2, entries.Count);
+        Assert.Equal([("SUCCESS", 200), ("FAILED", 503)], entries.Select(entry => (entry.Result, entry.StatusCode ?? 0)));
+        Assert.All(entries, entry => Assert.Equal(WriterId, entry.UserId.ToString()));
+        Assert.False(string.IsNullOrEmpty(entries[0].RequestId));
+        Assert.Equal(entries[0].RequestId, entries[1].RequestId);
+    }
+
+    [Theory]
+    [MemberData(nameof(Changes))]
+    public async Task AuditStoreRecovers_RefusedChangeHasOneFailedEntry(string operation)
+    {
+        using var factory = await CreateFactoryAsync();
+        using var client = CreateAllowedClient(operation, factory);
+        var before = await factory.GetStoredStateAsync();
+
+        // The change, and the entry about its failure.
+        factory.FailNextSaves(2);
+
+        var (status, body) = await SendAsync(operation, factory, client);
+        var entry = Assert.Single(await factory.GetEntriesAsync());
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        AssertIsAuditUnavailable(body);
+        Assert.Equal(before, await factory.GetStoredStateAsync());
+        Assert.Equal((GetOperation(operation, factory).Action, "FAILED", (int?)503), (entry.Action, entry.Result, entry.StatusCode));
+        Assert.Equal(IsPolicyOperation(operation) ? AdminId : WriterId, entry.UserId.ToString());
     }
 
     [Theory]
