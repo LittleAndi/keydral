@@ -92,6 +92,18 @@ public class CommandOutputTests
     }
 
     [Theory]
+    [InlineData(false, "", "")]
+    [InlineData(true, "\x1b[1m", "\x1b[0m")]
+    public async Task SecretGet_WithAnsi_FormatsValueOnlyOnTerminal(bool isTerminal, string before, string after)
+    {
+        const string value = "first\tline\r\nsecond  ";
+
+        var output = await RunSecretAsync("get", Secret(value, "name"), isTerminal, ansi: true);
+
+        Assert.Equal($"name (v1){Environment.NewLine}{before}{value}{after}{Environment.NewLine}", output);
+    }
+
+    [Theory]
     [InlineData("first\tline\nsecond\r\nthird", false)]
     [InlineData("first\rsecond", true)]
     public async Task SecretGet_OnTerminal_WarnsOnlyAboutOtherControlCharacters(string value, bool isWarned)
@@ -126,11 +138,11 @@ public class CommandOutputTests
     }
 
     private static async Task<string> RunSecretAsync(
-        string operation, string response, bool isTerminal = false, TextWriter? error = null)
+        string operation, string response, bool isTerminal = false, TextWriter? error = null, bool ansi = false)
     {
         using var server = new StubServer(HttpStatusCode.OK, response);
         using var config = CreateConfig(server);
-        using var output = new TestOutput(isTerminal);
+        using var output = new TestOutput(isTerminal, ansi);
 
         await new SecretCommand(
             config.CreateManager(), operation, ["name"], output.CreateConsole(), error ?? TextWriter.Null).ExecuteAsync();
@@ -149,7 +161,7 @@ public class CommandOutputTests
         Assert.DoesNotContain(output.ReplaceLineEndings("\n").Replace("\n", string.Empty), character =>
             char.IsControl(character) || character is '\x202e' or '\x2028');
 
-    private sealed class TestOutput(bool isTerminal) : IAnsiConsoleOutput, IDisposable
+    private sealed class TestOutput(bool isTerminal, bool ansi = false) : IAnsiConsoleOutput, IDisposable
     {
         private readonly StringWriter _writer = new();
 
@@ -165,12 +177,7 @@ public class CommandOutputTests
         {
         }
 
-        public IAnsiConsole CreateConsole() => AnsiConsole.Create(new AnsiConsoleSettings
-        {
-            Ansi = AnsiSupport.No,
-            Interactive = InteractionSupport.No,
-            Out = this
-        });
+        public IAnsiConsole CreateConsole() => TestConsole.Create(this, ansi);
 
         public override string ToString() => _writer.ToString();
 

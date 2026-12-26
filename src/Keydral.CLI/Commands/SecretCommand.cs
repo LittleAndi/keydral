@@ -152,12 +152,16 @@ public class SecretCommand
     /// </summary>
     private void WriteValue(string value)
     {
-        _console.Write(new ControlCode("\x1b[1m")); // Bold, only written when the console supports it.
+        // On some build servers, the console supports formatting although the output is not a terminal.
+        var isTerminal = _console.Profile.Out.IsTerminal;
+        if (isTerminal)
+            _console.Write(new ControlCode("\x1b[1m")); // Bold, only written when the console supports it.
         _console.Profile.Out.Writer.Write(value);
-        _console.Write(new ControlCode("\x1b[0m"));
+        if (isTerminal)
+            _console.Write(new ControlCode("\x1b[0m"));
         _console.Profile.Out.Writer.WriteLine();
 
-        if (_console.Profile.Out.IsTerminal
+        if (isTerminal
             && value.Replace("\r\n", "\n").Any(character => char.IsControl(character) && character is not ('\t' or '\n')))
         {
             _error.WriteLine("Warning: the value contains control characters.");

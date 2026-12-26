@@ -374,11 +374,7 @@ public class LogoutCommandTests
     {
         using var httpClient = new HttpClient(handler);
         using var writer = new StringWriter();
-        var console = AnsiConsole.Create(new AnsiConsoleSettings
-        {
-            Ansi = AnsiSupport.No,
-            Out = new AnsiConsoleOutput(writer)
-        });
+        var console = TestConsole.Create(writer);
         console.Profile.Width = 1000;
 
         var command = new LogoutCommand(

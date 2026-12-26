@@ -4,7 +4,6 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Keydral.CLI.Commands;
-using Spectre.Console;
 
 namespace Keydral.CLI.Tests;
 
@@ -148,12 +147,7 @@ public class LoginOutputTests
         var handler = new QueueHandler(responses);
         using var httpClient = new HttpClient(handler);
         using var writer = new StringWriter();
-        var console = AnsiConsole.Create(new AnsiConsoleSettings
-        {
-            Ansi = AnsiSupport.No,
-            Interactive = InteractionSupport.No,
-            Out = new AnsiConsoleOutput(writer)
-        });
+        var console = TestConsole.Create(writer);
 
         var exitCode = await new LoginCommand(config.CreateManager(), console, httpClient).ExecuteAsync();
 
