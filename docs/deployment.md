@@ -680,12 +680,13 @@ Read the `Upgrading` sections below first. Then stop the API, back up, migrate, 
 
 ```bash
 # Back up, read the whole file to check it, run migrate, and start the API. Each step needs the one before it
+BACKUP=keydral-$(date +%Y%m%d-%H%M%S).dump
 docker-compose -f docker-compose.prod.yml pull api migrate \
   && docker-compose -f docker-compose.prod.yml stop api \
   && docker-compose -f docker-compose.prod.yml exec -T postgres \
-    pg_dump -U keydral_user -Fc keydral_prod > keydral-before-1.1.0.dump \
+    pg_dump -U keydral_user -Fc keydral_prod > "$BACKUP" \
   && docker-compose -f docker-compose.prod.yml exec -T postgres \
-    pg_restore -f /dev/null < keydral-before-1.1.0.dump \
+    pg_restore -f /dev/null < "$BACKUP" \
   && docker-compose -f docker-compose.prod.yml up -d
 
 docker-compose -f docker-compose.prod.yml logs migrate
@@ -699,29 +700,30 @@ kubectl scale deployment/keydral --replicas=0 -n keydral
 kubectl wait --for=delete pod -l app=keydral -n keydral --timeout=2m
 
 # Back up, read the whole file to check it, migrate, and deploy. Each step needs the one before it
-pg_dump -h postgres.example.com -U keydral_user -Fc keydral_prod > keydral-before-1.1.0.dump \
-  && pg_restore -f /dev/null keydral-before-1.1.0.dump \
+BACKUP=keydral-$(date +%Y%m%d-%H%M%S).dump
+pg_dump -h postgres.example.com -U keydral_user -Fc keydral_prod > "$BACKUP" \
+  && pg_restore -f /dev/null "$BACKUP" \
   && kubectl apply -f keydral-migrate.yaml \
   && kubectl wait --for=condition=complete --timeout=15m -n keydral job/keydral-migrate-1-1-0 \
   && kubectl set image deployment/keydral keydral=myregistry/keydral-api:1.1.0 -n keydral \
   && kubectl scale deployment/keydral --replicas=3 -n keydral
 ```
 
-**If a migration fails,** its own changes are undone, but migrations that completed before it stay. Correct the cause and run `migrate` again: it continues where it stopped. On Kubernetes, first delete the failed Job with `kubectl delete job keydral-migrate-1-1-0 -n keydral`, because a Job runs only once. To return to the earlier version instead, restore the backup before you start it. Keep the API stopped while you do that:
+**If a migration fails,** its own changes are undone, but migrations that completed before it stay. Correct the cause and run `migrate` again: it continues where it stopped. Keep the backup from before the first attempt. With Docker Compose, repeat only `docker-compose -f docker-compose.prod.yml up -d`. On Kubernetes, first delete the failed Job with `kubectl delete job keydral-migrate-1-1-0 -n keydral`, because a Job runs only once. To return to the earlier version instead, restore the backup before you start it. Keep the API stopped while you do that:
 
 ```bash
 # Deletes the current database. With Docker Compose, run the commands with "exec -T postgres", without -h,
 # and use keydral_user as the administrator
 dropdb -h postgres.example.com -U <administrator> --force keydral_prod
 createdb -h postgres.example.com -U <administrator> -O keydral_user keydral_prod
-pg_restore -h postgres.example.com -U <administrator> -d keydral_prod --exit-on-error < keydral-before-1.1.0.dump
+pg_restore -h postgres.example.com -U <administrator> -d keydral_prod --exit-on-error < <backup file>
 ```
 
 **Overlapping runs** wait for each other, so a second run does no harm. It logs `Waiting for another run to finish`.
 
 **Permissions:** every run gives the user in `Database__ApiUser` the permissions it needs on each table, also on new ones, and removes others that it was given on them. The user can only read and add entries in `"AuditLogs"` and `"EncryptionKeys"`, and can't delete rows in any table. It has no access to the migration history. Use another user to archive audit entries.
 
-**From one database user to two:** if the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, update the Compose file as shown above, and run:
+**From one database user to two:** `keydral_user` must own the database and its tables. If another user owns the database, run `ALTER DATABASE keydral_prod OWNER TO keydral_user` as an administrator first. If the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, update the Compose file as shown above, and run:
 
 ```bash
 docker-compose -f docker-compose.prod.yml up -d --wait postgres

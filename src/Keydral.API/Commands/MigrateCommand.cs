@@ -28,6 +28,14 @@ internal static class MigrateCommand
         ["EncryptionKeys"] = "SELECT, INSERT"
     };
 
+    // Owners of a table, and members of the role that owns it, can always change it.
+    private const string CanChangeSchema =
+        """
+        SELECT has_schema_privilege(@user, 'public', 'CREATE') OR EXISTS (
+            SELECT FROM pg_class
+            WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND pg_has_role(@user, relowner, 'MEMBER'))
+        """;
+
     // Any number, as long as all runs use the same.
     private const long RunLock = 5100510051;
 
@@ -38,11 +46,21 @@ internal static class MigrateCommand
     /// <returns>The exit code: 0 when the database is up to date, otherwise 1.</returns>
     public static async Task<int> RunAsync(string? connectionString, string? apiUser, Serilog.ILogger logger)
     {
+        NpgsqlConnectionStringBuilder target;
         try
         {
-            // Never log the connection string itself: it holds the password.
             // Without pooling, closing the connection ends the session, which releases the lock.
-            var target = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false };
+            target = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false };
+        }
+        catch (Exception)
+        {
+            // The exception can quote a part of the connection string, which holds the password.
+            logger.Error("The migration failed: the connection string is not valid. Use the format Host=...;Database=...;Username=...;Password=...");
+            return 1;
+        }
+
+        try
+        {
             logger.Information("Migrating database {Database} on {Host}:{Port} as {User}",
                 target.Database, target.Host, target.Port, target.Username);
 
@@ -64,8 +82,8 @@ internal static class MigrateCommand
             else
             {
                 await SetPermissionsAsync(context, apiUser);
-                if (await QueryAsync(context, "SELECT has_schema_privilege(@user, 'public', 'CREATE')", apiUser) is true)
-                    logger.Warning("{ApiUser} can use the tables, but also create tables. See scripts/create-api-user.sql", apiUser);
+                if (await QueryAsync(context, CanChangeSchema, apiUser) is true)
+                    logger.Warning("{ApiUser} can use the tables, but also change the schema. See Database Migrations in docs/deployment.md", apiUser);
                 else
                     logger.Information("{ApiUser} can use the tables, but not change the schema", apiUser);
             }
@@ -121,7 +139,7 @@ internal static class MigrateCommand
 
         // Statements that are sent together take effect together, or not at all.
         await using var command = context.Database.GetDbConnection().CreateCommand();
-        command.CommandText = string.Concat(statements);
+        command.CommandText = $"GRANT USAGE ON SCHEMA public TO {user}; {string.Concat(statements)}";
         await command.ExecuteNonQueryAsync();
     }
 

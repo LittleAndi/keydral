@@ -27,6 +27,18 @@ public class MigrateCommandTests
         Assert.Contains("Unknown command", output);
     }
 
+    [Theory]
+    [InlineData("postgresql://owner:not-in-the-log@127.0.0.1:1/keydral?sslmode=require")]
+    [InlineData("Host=127.0.0.1;Port=1;Password=first;not-in-the-log=x")]
+    public async Task InvalidConnectionStringIsNotShown(string connectionString)
+    {
+        var (exitCode, output) = await RunAsync(connectionString);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("the connection string is not valid", output);
+        Assert.DoesNotContain("not-in-the-log", output, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task UnreachableDatabaseFailsWithoutShowingThePassword()
     {
@@ -220,6 +232,7 @@ public sealed class PostgreSqlMigrateCommandTests : IAsyncLifetime
     {
         await CreateDatabaseAsync();
         await CreateApiUserAsync();
+        await ExecuteAsync(Owner, "REVOKE ALL ON SCHEMA public FROM PUBLIC");
         Assert.Equal(0, await MigrateCommand.RunAsync(Owner, _name, Logger.None));
         await AddPolicyAsync();
         await using var factory = new ApiUserFactory(ApiUser);
@@ -275,18 +288,25 @@ public sealed class PostgreSqlMigrateCommandTests : IAsyncLifetime
     }
 
     [PostgreSqlFact]
-    public async Task ApiUserThatCanCreateTablesIsReported()
+    public async Task ApiUserThatCanChangeTheSchemaIsReported()
     {
         await CreateDatabaseAsync();
         await CreateApiUserAsync();
 
         var (_, output) = await MigrateCommandTests.RunAsync(Owner, _name);
-        await ExecuteAsync(Owner, $"GRANT CREATE ON SCHEMA public TO {_name}");
-        var (_, reported) = await MigrateCommandTests.RunAsync(Owner, _name);
-
         Assert.Contains("but not change the schema", output);
-        Assert.Contains("but also create tables", reported);
-        Assert.DoesNotContain("but not change the schema", reported);
+
+        foreach (var (allow, undo) in new[]
+        {
+            ($"GRANT CREATE ON SCHEMA public TO {_name}", $"REVOKE CREATE ON SCHEMA public FROM {_name}"),
+            ($"""ALTER TABLE "Roles" OWNER TO {_name}""", """ALTER TABLE "Roles" OWNER TO CURRENT_USER""")
+        })
+        {
+            await ExecuteAsync(Owner, allow);
+            var (_, reported) = await MigrateCommandTests.RunAsync(Owner, _name);
+            await ExecuteAsync(Owner, undo);
+            Assert.Contains("but also change the schema", reported);
+        }
     }
 
     private static NpgsqlConnectionStringBuilder Connection(string? database = null)
