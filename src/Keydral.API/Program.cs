@@ -113,6 +113,10 @@ if (app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 
+// Per-IP limit first, so that it covers every request, including those that fail authentication.
+// Requests rejected here get no audit entry; PerIpRejectionSummary logs a periodic count instead.
+app.UsePerIpRateLimit();
+
 // Audit logging middleware (before authentication for complete tracing)
 app.UseAuditLogging();
 
@@ -121,7 +125,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseUserContext();
 
-// Rate limiting after authentication so that the per-user partition key resolves
+// Per-user rate limiting after authentication so that the per-user partition key resolves
 // the authenticated identity (ClaimTypes.NameIdentifier / "sub" claim).
 // Per-user quotas only work correctly when context.User is populated first.
 app.UseRateLimitHeaders();

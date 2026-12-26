@@ -14,9 +14,6 @@ using Keydral.Encryption;
 using Keydral.Encryption.Extensions;
 using Keydral.API.RateLimiting;
 using Keydral.API.Tests.Utilities;
-using Microsoft.Extensions.Options;
-using System.Threading.RateLimiting;
-using Microsoft.AspNetCore.RateLimiting;
 
 namespace Keydral.API.Tests;
 
@@ -71,7 +68,7 @@ public class RateLimitingTests : IAsyncLifetime
     public async Task GetSecrets_ExceedsLimit_Returns429()
     {
         // Limit is set to 3 req/min in the test factory. Authenticated requests are
-        // required because the rate limiter runs after UseAuthentication.
+        // required because the per-user limit runs after UseAuthentication.
         for (int i = 0; i < 3; i++)
         {
             var ok = await _authenticatedClient.GetAsync("/api/secrets");
@@ -155,7 +152,6 @@ public class RateLimitingTests : IAsyncLifetime
         //     (TestServer sets RemoteIpAddress = null -> "unknown")
         //   - sets per-user limit = 1000 (high) so only per-IP is tested
         // Without whitelist the 4th request would be 429; with whitelist it must not be.
-        // Authenticated requests are required because the rate limiter runs after auth.
         using var factory = new RateLimitingWhitelistTestFactory();
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization =
@@ -289,6 +285,8 @@ internal sealed class RateLimitingWhitelistTestFactory : WebApplicationFactory<P
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.UseSetting("RateLimiting:PerIp:PermitLimit", "3");
+        builder.UseSetting("RateLimiting:WhitelistedIPs:0", "unknown");
 
         builder.ConfigureServices(services =>
         {
@@ -302,56 +300,6 @@ internal sealed class RateLimitingWhitelistTestFactory : WebApplicationFactory<P
                 [RateLimitingExtensions.PostSecretsPolicy] = new(1000, 60),
                 [RateLimitingExtensions.GetAuditLogsPolicy] = new(1000, 60),
             }));
-
-            // Replace only the production GlobalLimiterConfigurator with the test version
-            // that uses per-IP limit = 3 AND whitelists "unknown".
-            // Filtering by type name (rather than RemoveAll) preserves any framework-registered
-            // IPostConfigureOptions<RateLimiterOptions> handlers.
-            var globalLimiterDesc = services.FirstOrDefault(d =>
-                d.ServiceType == typeof(IPostConfigureOptions<RateLimiterOptions>) &&
-                d.ImplementationType?.Name == "GlobalLimiterConfigurator");
-            if (globalLimiterDesc != null) services.Remove(globalLimiterDesc);
-            services.AddSingleton<IPostConfigureOptions<RateLimiterOptions>>(sp =>
-                new WhitelistTestGlobalLimiter(sp));
         });
-    }
-}
-
-/// <summary>
-/// IPostConfigureOptions implementation used by <see cref="RateLimitingWhitelistTestFactory"/>.
-/// Sets a per-IP limit of 3 req/min and whitelists the "unknown" IP (used by TestServer).
-/// </summary>
-file sealed class WhitelistTestGlobalLimiter : IPostConfigureOptions<RateLimiterOptions>
-{
-    private readonly IServiceProvider _sp;
-    public WhitelistTestGlobalLimiter(IServiceProvider sp) => _sp = sp;
-
-    public void PostConfigure(string? name, RateLimiterOptions options)
-    {
-        // Per-IP limiter with limit=3 and "unknown" whitelisted.
-        var perIpLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
-        {
-            var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-
-            // "unknown" is the effective IP in TestServer (RemoteIpAddress == null).
-            if (ip == "unknown")
-                return RateLimitPartition.GetNoLimiter("whitelisted:unknown");
-
-            return RateLimitPartition.GetSlidingWindowLimiter(
-                $"ip:{ip}",
-                _ => new SlidingWindowRateLimiterOptions
-                {
-                    PermitLimit = 3,
-                    Window = TimeSpan.FromSeconds(60),
-                    SegmentsPerWindow = 6,
-                    AutoReplenishment = true
-                });
-        });
-
-        var perEndpointLimiter = _sp.GetRequiredService<PartitionedRateLimiter<HttpContext>>();
-
-        options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
-            perIpLimiter,
-            perEndpointLimiter);
     }
 }

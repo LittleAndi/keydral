@@ -47,12 +47,17 @@ public static class RateLimitingExtensions
     public const string PostSecretsPolicy  = "post-secrets";
     public const string GetAuditLogsPolicy = "get-audit-logs";
 
+    /// <summary>DI key of the per-IP limiter used by <see cref="PerIpRateLimitMiddleware"/>.</summary>
+    internal const string PerIpLimiterKey = "per-ip";
+
     /// <summary>
     /// Registers rate limiting services.
     ///
-    /// Two limiters are applied as a chained global limiter:
+    /// Two limiters are applied at different points in the pipeline:
     ///   1. Per-IP sliding-window limiter  – protects against DDoS / noisy neighbours.
+    ///      Applied by <c>UsePerIpRateLimit()</c>, before audit logging and authentication.
     ///   2. Per-endpoint per-user limiter  – enforces fair-usage quotas.
+    ///      Applied by <c>UseRateLimiter()</c>, after authentication.
     ///
     /// All limiters are registered as lazy DI factories so that test suites can replace
     /// <see cref="RateLimitPolicyStore"/> in ConfigureServices before the first request.
@@ -70,23 +75,7 @@ public static class RateLimitingExtensions
         {
             opts.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
 
-            opts.OnRejected = async (ctx, ct) =>
-            {
-                ctx.HttpContext.Response.StatusCode  = StatusCodes.Status429TooManyRequests;
-                ctx.HttpContext.Response.ContentType = "application/json";
-
-                if (ctx.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
-                    ctx.HttpContext.Response.Headers.RetryAfter =
-                        ((int)retryAfter.TotalSeconds).ToString();
-                else
-                    ctx.HttpContext.Response.Headers.RetryAfter = "60"; // default: retry in 60 s
-
-                await ctx.HttpContext.Response.WriteAsync(
-                    "{\"type\":\"https://tools.ietf.org/html/rfc6585#section-4\"," +
-                    "\"title\":\"Too Many Requests\",\"status\":429," +
-                    "\"detail\":\"Rate limit exceeded. Please try again later.\"}",
-                    ct);
-            };
+            opts.OnRejected = (ctx, ct) => new ValueTask(WriteRejectionAsync(ctx.HttpContext, ctx.Lease, ct));
 
             // GlobalLimiter is set lazily by GlobalLimiterConfigurator (IPostConfigureOptions)
             // to allow DI-resolved dependencies (perEndpointLimiter) to be overridden in tests.
@@ -143,43 +132,53 @@ public static class RateLimitingExtensions
             });
         });
 
+        // ---- per-IP limiter -----------------------------------------------------------
+        services.AddKeyedSingleton<PartitionedRateLimiter<HttpContext>>(
+            PerIpLimiterKey,
+            (sp, _) => CreatePerIpLimiter(sp.GetRequiredService<IConfiguration>().GetSection("RateLimiting")));
+        services.AddSingleton<PerIpRejectionSummary>();
+        services.AddHostedService(sp => sp.GetRequiredService<PerIpRejectionSummary>());
+
         // Register IPostConfigureOptions so GlobalLimiter can resolve DI services lazily.
         services.AddSingleton<IPostConfigureOptions<RateLimiterOptions>, GlobalLimiterConfigurator>();
 
         return services;
     }
-}
 
-/// <summary>
-/// Configures <see cref="RateLimiterOptions.GlobalLimiter"/> lazily via
-/// <see cref="IPostConfigureOptions{TOptions}"/> so that the per-endpoint limiter
-/// is resolved from DI (enabling test overrides to take effect).
-/// </summary>
-internal sealed class GlobalLimiterConfigurator : IPostConfigureOptions<RateLimiterOptions>
-{
-    private readonly IServiceProvider _sp;
-    private readonly IConfiguration _configuration;
+    /// <summary>Source address used as the per-IP partition key.</summary>
+    internal static string GetSourceAddress(HttpContext context)
+        => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
-    public GlobalLimiterConfigurator(IServiceProvider sp, IConfiguration configuration)
+    /// <summary>Writes the 429 response shared by the per-IP and per-user limits.</summary>
+    internal static async Task WriteRejectionAsync(HttpContext context, RateLimitLease lease, CancellationToken ct)
     {
-        _sp = sp;
-        _configuration = configuration;
+        context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.Response.ContentType = "application/json";
+
+        if (lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+            context.Response.Headers.RetryAfter = ((int)retryAfter.TotalSeconds).ToString();
+        else
+            context.Response.Headers.RetryAfter = "60"; // default: retry in 60 s
+
+        await context.Response.WriteAsync(
+            "{\"type\":\"https://tools.ietf.org/html/rfc6585#section-4\"," +
+            "\"title\":\"Too Many Requests\",\"status\":429," +
+            "\"detail\":\"Rate limit exceeded. Please try again later.\"}",
+            ct);
     }
 
-    public void PostConfigure(string? name, RateLimiterOptions options)
+    private static PartitionedRateLimiter<HttpContext> CreatePerIpLimiter(IConfigurationSection section)
     {
-        var section = _configuration.GetSection("RateLimiting");
-
         var whitelistedIps = new HashSet<string>(
             section.GetSection("WhitelistedIPs").Get<string[]>() ?? [],
             StringComparer.OrdinalIgnoreCase);
 
-        int perIpLimit  = section.GetValue("PerIp:PermitLimit",  1000);
-        int perIpWindow = section.GetValue("PerIp:WindowSeconds",   60);
+        int perIpLimit = section.GetValue("PerIp:PermitLimit", 1000);
+        int perIpWindow = section.GetValue("PerIp:WindowSeconds", 60);
 
-        var perIpLimiter = PartitionedRateLimiter.Create<HttpContext, string>(context =>
+        return PartitionedRateLimiter.Create<HttpContext, string>(context =>
         {
-            var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+            var ip = GetSourceAddress(context);
 
             if (whitelistedIps.Contains(ip))
                 return RateLimitPartition.GetNoLimiter($"whitelisted:{ip}");
@@ -194,12 +193,23 @@ internal sealed class GlobalLimiterConfigurator : IPostConfigureOptions<RateLimi
                     AutoReplenishment = true
                 });
         });
-
-        var perEndpointLimiter = _sp.GetRequiredService<PartitionedRateLimiter<HttpContext>>();
-
-        // Chain: per-IP first, then per-endpoint per-user.
-        options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
-            perIpLimiter,
-            perEndpointLimiter);
     }
+}
+
+/// <summary>
+/// Configures <see cref="RateLimiterOptions.GlobalLimiter"/> lazily via
+/// <see cref="IPostConfigureOptions{TOptions}"/> so that the per-endpoint limiter
+/// is resolved from DI (enabling test overrides to take effect).
+/// </summary>
+internal sealed class GlobalLimiterConfigurator : IPostConfigureOptions<RateLimiterOptions>
+{
+    private readonly IServiceProvider _sp;
+
+    public GlobalLimiterConfigurator(IServiceProvider sp)
+    {
+        _sp = sp;
+    }
+
+    public void PostConfigure(string? name, RateLimiterOptions options)
+        => options.GlobalLimiter = _sp.GetRequiredService<PartitionedRateLimiter<HttpContext>>();
 }

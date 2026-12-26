@@ -578,6 +578,12 @@ The API enforces rate limits at two levels to ensure stability and prevent abuse
 
 Every IP address is limited to **1000 requests per minute** across all endpoints. This is the primary DDoS/noisy-neighbour mitigation layer.
 
+The limit is applied before authentication and audit logging, so requests that fail authentication count towards it. Each request counts once. Health endpoints (`/health`, `/alive`) are included.
+
+Requests rejected by this limit are not written to the audit log. The API counts them and writes a summary to the application log at most once a minute, and once more at shutdown. The summary has the total number of rejected requests and up to ten source addresses with their counts.
+
+The source address is the address of the network connection. Behind a reverse proxy or ingress, all clients share the proxy's address and therefore one limit.
+
 Trusted source IPs (internal services, monitoring agents) can be whitelisted in `appsettings.json`:
 
 ```json
@@ -588,7 +594,7 @@ Trusted source IPs (internal services, monitoring agents) can be whitelisted in 
 
 ### Per-User Per-Endpoint Limits
 
-Authenticated requests are additionally limited per user per endpoint group:
+After authentication, requests are additionally limited per user per endpoint group:
 
 | Endpoint Group | Limit |
 |---|---|
@@ -597,11 +603,11 @@ Authenticated requests are additionally limited per user per endpoint group:
 | `GET /api/audit-logs` | 50 requests / minute |
 | `GET /health` | No per-user limit (only global per-IP) |
 
-Unauthenticated requests are limited by source IP within the same partition.
+Requests that fail authentication return `401` and are only subject to the per-IP limit.
 
 ### Rate Limit Response Headers
 
-Every response from a rate-limited endpoint includes:
+Responses to authenticated requests on a rate-limited endpoint include the headers below. They describe the per-user quota, so `401` responses and `429` responses from the per-IP limit do not have them.
 
 | Header | Description |
 |---|---|
