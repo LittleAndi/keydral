@@ -6,3 +6,8 @@
 docs
 scripts
 spec
+# Key files
+**/master-key.txt
+**/masterkey.txt
+**/*.key
+**/*.pem
