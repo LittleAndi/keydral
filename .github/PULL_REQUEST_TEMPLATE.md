@@ -45,7 +45,7 @@
 
 ### Regex / Pattern Matching
 
-- [ ] Patterns built from user or config input use `Regex.Escape()` before applying any wildcard substitutions (follow the pattern in `PolicyRepository.MatchesResourcePattern`)
+- [ ] Patterns built from user or config input use `Regex.Escape()` before applying any wildcard substitutions (follow the pattern in `ResourcePattern.Compile`)
 
 ### Async Code
 

@@ -299,7 +299,7 @@ Restore a secret to a previous version.
 
 **GET** `/api/policies?pageNumber=1&pageSize=50`
 
-Lists all RBAC policies. **Admin-only operation**.
+Lists all enabled RBAC policies. **Admin-only operation**.
 
 **Response:**
 
@@ -311,9 +311,9 @@ Lists all RBAC policies. **Admin-only operation**.
       "name": "team-a-read",
       "description": "Allow team A to read secrets",
       "principal": "group:team-a",
-      "resourcePattern": "/secrets/team-a/*",
+      "resourcePattern": "/secrets/team-a-*",
       "effect": "Allow",
-      "actions": ["secrets:read"],
+      "actions": "secrets:read",
       "isEnabled": true,
       "createdAt": "2026-03-15T10:00:00Z"
     }
@@ -340,9 +340,9 @@ Create a new RBAC policy. **Admin-only operation**.
   "name": "team-a-read",
   "description": "Allow team A to read secrets",
   "principal": "group:team-a",
-  "resourcePattern": "/secrets/team-a/*",
+  "resourcePattern": "/secrets/team-a-*",
   "effect": "Allow",
-  "actions": ["secrets:read"],
+  "actions": "secrets:read",
   "isEnabled": true
 }
 ```
@@ -356,6 +356,43 @@ Create a new RBAC policy. **Admin-only operation**.
   ...
 }
 ```
+
+**Errors:**
+
+- `400 Bad Request`: A field does not follow the [policy rules](#policy-rules). The message names every problem.
+
+---
+
+### Update Policy
+
+**PUT** `/api/policies/{id}`
+
+Update a policy. **Admin-only operation**. Fields that are omitted or `null` keep their stored value. The resulting policy must follow the same rules as a new one; otherwise the request returns `400 Bad Request` and nothing changes.
+
+---
+
+### Policy Rules
+
+A request is allowed when at least one enabled Allow matches the user, the secret and the action, and no enabled Deny does. **Any matching Deny wins over every Allow**, whatever their order or number. Without a matching Allow, access is denied. Lists, searches and their counts include only secrets the user may read.
+
+| Field | Accepted values |
+|---|---|
+| `effect` | `Allow` or `Deny`, case-sensitive |
+| `actions` | Comma-separated list of `secrets:read`, `secrets:write` and `secrets:delete`, or a wildcard such as `secrets:*`. Case is ignored |
+| `resourcePattern` | `*` for everything, or a path that starts with `/secrets/<name>` or `/**`. `*` matches within one path level, `**` across levels. Case-sensitive, like secret names |
+| `principal` | See below |
+
+| Principal | Applies to |
+|---|---|
+| `*` | Every authenticated user |
+| `user:<user id>` | The user with this ID: the token's `sub` claim, which is the ID that Keycloak shows for the user. Usernames do not work here, because they can change |
+| `<user id>` | The same as `user:<user id>`. IDs of federated users (`f:<component id>:<external id>`) work in both forms. Write other IDs that contain a colon with the `user:` prefix |
+| `role:<name>` | Users with this Keycloak realm role |
+| `group:<name>` | Users with this value in the token's `groups` claim. A leading slash is ignored, so `group:team-a` and `group:/team-a` are the same. For a subgroup, write the whole path: `group:/parent/team-a` |
+
+Names must match exactly, including case, and cannot contain wildcards. Any other prefix is rejected.
+
+**Groups:** Keycloak does not send groups unless you add a Group Membership mapper with the claim name `groups`. Without it, `group:` policies match nobody, **including Deny policies**. Turn on **Full group path**, so that groups with the same name under different parents stay distinct. Add the mapper to the client or to a *default* client scope: with an *optional* scope, a client can choose to leave the groups out. Membership of a subgroup does not count as membership of its parent.
 
 ---
 
