@@ -146,7 +146,7 @@ public static class RateLimitingExtensions
         return services;
     }
 
-    /// <summary>Per-IP partition key: the IPv4 address, or the /64 prefix of an IPv6 address.</summary>
+    /// <summary>Per-IP partition key, see <see cref="ClientAddress.GetPartitionKey"/>.</summary>
     internal static string GetPerIpKey(HttpContext context)
         => ClientAddress.GetPartitionKey(context.Connection.RemoteIpAddress);
 

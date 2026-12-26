@@ -131,6 +131,21 @@ public class PerIpRateLimitingTests
     }
 
     [Fact]
+    public async Task HttpsRedirects_CountTowardsPerIpLimit()
+    {
+        await using var factory = new PerIpTestFactory(
+            perIpLimit: 2,
+            settings: new() { ["HTTPS_PORT"] = "443" });
+        using var client = factory.CreateClientFrom(AddressA);
+
+        var statuses = await SendAsync(client, "/api/secrets", 3);
+
+        Assert.Equal(
+            [HttpStatusCode.TemporaryRedirect, HttpStatusCode.TemporaryRedirect, HttpStatusCode.TooManyRequests],
+            statuses);
+    }
+
+    [Fact]
     public async Task Disabled_PassesEveryRequestThrough()
     {
         await using var factory = new PerIpTestFactory(perIpLimit: 2, enabled: false);
@@ -147,6 +162,9 @@ public class PerIpRateLimitingTests
     [InlineData("2001:db8:0:1::1", "2001:db8:0:2::1", false)]
     [InlineData("::ffff:192.0.2.1", "::ffff:192.0.2.2", false)]
     [InlineData("::ffff:192.0.2.1", "192.0.2.1", true)]
+    [InlineData("64:ff9b::192.0.2.1", "64:ff9b::192.0.2.2", false)]
+    [InlineData("64:ff9b::192.0.2.1", "192.0.2.1", false)]
+    [InlineData("64:ff9b::1:c000:201", "64:ff9b::1:c000:202", true)]
     public async Task AddressForms_ShareLimitOnlyForSameClient(string first, string second, bool shared)
     {
         await using var factory = new PerIpTestFactory(perIpLimit: 2);
@@ -163,6 +181,9 @@ public class PerIpRateLimitingTests
     [InlineData("192.0.2.1", "::ffff:192.0.2.1", true)]
     [InlineData("::ffff:192.0.2.1", "192.0.2.1", true)]
     [InlineData("192.0.2.1", "192.0.2.2", false)]
+    [InlineData("192.0.2.1", "64:ff9b::192.0.2.1", false)]
+    [InlineData("64:ff9b::192.0.2.1", "64:ff9b::192.0.2.1", true)]
+    [InlineData("64:ff9b::192.0.2.1", "64:ff9b::192.0.2.2", false)]
     [InlineData("2001:DB8:0:1:0::1", "2001:db8:0:1::1", true)]
     [InlineData("2001:db8:0:1::1", "2001:db8:0:1::2", false)]
     [InlineData("2001:db8:0:1::", "2001:db8:0:1::2", false)]

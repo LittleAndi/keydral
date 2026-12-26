@@ -118,11 +118,12 @@ if (app.Environment.IsDevelopment())
 // Resolve the client address first: the per-IP limit and audit logging both use it.
 app.UseTrustedProxies();
 
-app.UseHttpsRedirection();
-
-// Per-IP limit before audit logging and authentication, so that it covers every request,
-// including those that fail authentication. Requests rejected here get no audit entry; PerIpRejectionSummary logs a periodic count instead.
+// Per-IP limit before everything else that handles requests, so that it covers every request,
+// including redirects to HTTPS and requests that fail authentication. Requests rejected here
+// get no audit entry; PerIpRejectionSummary logs a periodic count instead.
 app.UsePerIpRateLimit();
+
+app.UseHttpsRedirection();
 
 // Audit logging middleware (before authentication for complete tracing)
 app.UseAuditLogging();

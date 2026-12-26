@@ -576,9 +576,9 @@ The API enforces rate limits at two levels to ensure stability and prevent abuse
 
 ### Per-IP Global Limit
 
-Every IP address is limited to **1000 requests per minute** across all endpoints. This is the primary DDoS/noisy-neighbour mitigation layer. For IPv6, all addresses in the same /64 network share one limit.
+Every IP address is limited to **1000 requests per minute** across all endpoints. This is the primary DDoS/noisy-neighbour mitigation layer. For IPv6, all addresses in the same /64 network share one limit. NAT64 addresses (`64:ff9b::/96`) are the exception: each has its own limit.
 
-The limit is applied before authentication and audit logging, so requests that fail authentication count towards it. Each request counts once. Health endpoints (`/health`, `/alive`) are included.
+The limit is applied before authentication and audit logging, so requests that fail authentication count towards it. Each request counts once. A plain HTTP request that is redirected to HTTPS also counts, so the redirected request and its follow-up count as two. Health endpoints (`/health`, `/alive`) are included.
 
 Requests rejected by this limit are not written to the audit log. The API counts them and writes a summary to the application log at most once a minute, and once more at shutdown. The summary has the total number of rejected requests and up to ten source addresses with their counts.
 

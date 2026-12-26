@@ -12,6 +12,9 @@ internal static class ClientAddress
     /// <summary>Name used when a connection has no remote address (for example TestServer).</summary>
     public const string Unknown = "unknown";
 
+    /// <summary>NAT64 well-known prefix (RFC 6052). The last 32 bits hold the client's IPv4 address.</summary>
+    private static readonly IPNetwork Nat64Prefix = IPNetwork.Parse("64:ff9b::/96");
+
     /// <summary>
     /// Turns an IPv4-mapped IPv6 address (<c>::ffff:a.b.c.d</c>), which dual-stack sockets report
     /// for IPv4 clients, into plain IPv4. Other addresses are returned unchanged.
@@ -22,7 +25,9 @@ internal static class ClientAddress
     /// <summary>
     /// Key that identifies one client: the full address for IPv4 and the /64 prefix for IPv6,
     /// because a single IPv6 client normally controls a whole /64. The scope id is kept, so
-    /// link-local clients on different interfaces have different keys.
+    /// link-local clients on different interfaces have different keys. NAT64 addresses
+    /// (<c>64:ff9b::/96</c>) also use the full address, because each one is a separate IPv4 client.
+    /// They are not turned into IPv4, so they never match an IPv4 whitelist entry.
     /// </summary>
     public static string GetPartitionKey(IPAddress? address)
     {
@@ -30,7 +35,7 @@ internal static class ClientAddress
             return Unknown;
 
         address = Normalize(address);
-        if (address.AddressFamily != AddressFamily.InterNetworkV6)
+        if (address.AddressFamily != AddressFamily.InterNetworkV6 || Nat64Prefix.Contains(address))
             return address.ToString();
 
         var bytes = address.GetAddressBytes();
