@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 using Keydral.API.Models;
 using Keydral.API.Auditing;
 using Keydral.API.Authorization;
@@ -350,7 +351,7 @@ public static class SecretEndpoints
     /// <summary>
     /// Update an existing secret.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdateSecret(
+    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdateSecret(
         string name,
         CreateUpdateSecretRequest request,
         HttpContext context,
@@ -429,6 +430,11 @@ public static class SecretEndpoints
 
             return TypedResults.Ok(response);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
+            return TypedResults.Conflict(AuditTrail.ConcurrentChange);
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error updating secret {Name}", name);
@@ -440,7 +446,7 @@ public static class SecretEndpoints
     /// <summary>
     /// Delete a secret (soft delete).
     /// </summary>
-    private static async Task<Results<NoContent, NotFound, ForbidHttpResult, UnauthorizedHttpResult>> DeleteSecret(
+    private static async Task<Results<NoContent, NotFound, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> DeleteSecret(
         string name,
         HttpContext context,
         ISecretRepository secretRepository,
@@ -484,6 +490,11 @@ public static class SecretEndpoints
                 secret.Id);
 
             return TypedResults.NoContent();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
+            return TypedResults.Conflict(AuditTrail.ConcurrentChange);
         }
         catch (Exception ex)
         {
@@ -550,7 +561,7 @@ public static class SecretEndpoints
     /// <summary>
     /// Restore a secret to a previous version.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> RestoreSecretVersion(
+    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> RestoreSecretVersion(
         string name,
         int version,
         HttpContext context,
@@ -617,6 +628,11 @@ public static class SecretEndpoints
             };
 
             return TypedResults.Ok(response);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
+            return TypedResults.Conflict(AuditTrail.ConcurrentChange);
         }
         catch (Exception ex)
         {

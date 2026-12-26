@@ -62,6 +62,12 @@ try
         entry => secretRepository.UpdateWithAuditAsync(secret, entry),
         secret.Id);
 }
+catch (DbUpdateConcurrencyException)
+{
+    // Another request changed the secret after it was loaded. Do not retry.
+    await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
+    return TypedResults.Conflict(AuditTrail.ConcurrentChange);
+}
 catch (Exception ex)
 {
     logger.LogError(ex, "Error updating secret {Name}", name);

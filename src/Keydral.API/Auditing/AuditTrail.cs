@@ -45,6 +45,7 @@ public sealed class AuditTrail
     private string _resourceName = string.Empty;
     private Dictionary<string, object?>? _metadata;
     private int? _recordedStatus;
+    private bool _saveFailed;
 
     public AuditTrail(IHttpContextAccessor httpContextAccessor, IServiceScopeFactory scopeFactory, ILogger<AuditTrail> logger)
     {
@@ -52,6 +53,11 @@ public sealed class AuditTrail
         _scopeFactory = scopeFactory;
         _logger = logger;
     }
+
+    /// <summary>
+    /// Why a change is not saved when the secret or policy was changed after the request loaded it.
+    /// </summary>
+    public const string ConcurrentChange = "Changed by another request at the same time. Nothing was saved.";
 
     /// <summary>
     /// Whether the request has described what it does.
@@ -128,11 +134,12 @@ public sealed class AuditTrail
 
     /// <summary>
     /// Record how the request ended, unless that is already recorded. A failure to save the entry is
-    /// only logged: nothing that depends on the entry is left to protect at this point.
+    /// only logged: nothing that depends on the entry is left to protect at this point. If an entry of
+    /// this request could not be saved before, that is already logged, and the client does not wait again.
     /// </summary>
     public async Task CompleteAsync(int statusCode, string? error)
     {
-        if (_recordedStatus == statusCode)
+        if (_saveFailed || _recordedStatus == statusCode)
             return;
 
         var reason = error ?? FailureReason;
@@ -159,6 +166,7 @@ public sealed class AuditTrail
         }
         catch (Exception ex)
         {
+            _saveFailed = true;
             LogNotSaved(ex, entry);
             throw new AuditUnavailableException(ex);
         }

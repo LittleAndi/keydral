@@ -5,6 +5,8 @@ using Moq;
 using Keydral.Encryption;
 using Keydral.Encryption.Models;
 using Keydral.Storage.Entities;
+using Keydral.Storage.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Keydral.API.Tests;
@@ -351,6 +353,105 @@ public class AuditEntriesTests
         Assert.True((int)status >= 400);
         Assert.Equal(before, await factory.GetStoredStateAsync());
         Assert.Equal(("FAILED", (int?)status), (entry.Result, entry.StatusCode));
+    }
+
+    [Theory]
+    [InlineData("read", new[] { 5 })]
+    [InlineData("update", new[] { 0, 5 })]
+    [InlineData("delete", new[] { 0, 5 })]
+    [InlineData("policy-update", new[] { 0, 5 })]
+    public async Task AuditStoreFails_EntryIsTriedOnceWithAShortTimeout(string operation, int[] expectedTimeouts)
+    {
+        using var factory = await CreateFactoryAsync();
+        using var client = CreateAllowedClient(operation, factory);
+        await factory.RejectAsync("INSERT ON AuditLogs");
+
+        var (status, _) = await SendAsync(operation, factory, client);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, status);
+        Assert.Equal(expectedTimeouts, factory.SaveTimeouts.Select(timeout => timeout ?? 0));
+    }
+
+    [Theory]
+    [InlineData("update", "update")]
+    [InlineData("update", "delete")]
+    [InlineData("delete", "update")]
+    [InlineData("restore", "update")]
+    [InlineData("restore", "delete")]
+    [InlineData("policy-update", "policy-update")]
+    [InlineData("policy-update", "policy-delete")]
+    [InlineData("policy-delete", "policy-update")]
+    public async Task OverlappingChange_IsNotSavedAndHasOneFailedEntry(string operation, string overlapping)
+    {
+        using var factory = await CreateFactoryAsync();
+        using var client = CreateAllowedClient(operation, factory);
+        using var otherClient = CreateClient(factory, ReaderId, "other", "secret-writer", "secret-admin");
+        var otherStatus = default(HttpStatusCode);
+        var afterOther = string.Empty;
+        factory.BeforeNextSave(async () =>
+        {
+            (otherStatus, _) = await SendAsync(overlapping, factory, otherClient);
+            afterOther = await factory.GetStoredStateAsync();
+        });
+
+        var (status, body) = await SendAsync(operation, factory, client);
+        var entries = await factory.GetEntriesAsync();
+
+        Assert.Equal(GetOperation(overlapping, factory).Status, (int)otherStatus);
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains("Changed by another request", body);
+        Assert.Equal(afterOther, await factory.GetStoredStateAsync());
+        Assert.Equal(2, entries.Count);
+        Assert.Single(entries, entry => entry is { Actor: "other", Result: "SUCCESS" });
+        var failed = Assert.Single(entries, entry => entry.Actor != "other");
+        Assert.Equal((GetOperation(operation, factory).Action, "FAILED", (int?)409), (failed.Action, failed.Result, failed.StatusCode));
+        Assert.Equal(IsPolicyOperation(operation) ? AdminId : WriterId, failed.UserId.ToString());
+    }
+
+    [Fact]
+    public async Task Change_WritesOnlyTheChangedColumns()
+    {
+        using var factory = await CreateFactoryAsync();
+        using var client = CreateAdmin(factory);
+        factory.BeforeNextSave(() => factory.ExecuteSqlAsync("UPDATE Policies SET Description = 'set with SQL'"));
+
+        var (status, _) = await SendAsync("policy-delete", factory, client);
+        await using var context = factory.CreateContext();
+        var stored = await context.Policies.SingleAsync(policy => policy.Id == factory.StoredPolicy.Id);
+
+        Assert.Equal(HttpStatusCode.NoContent, status);
+        Assert.Equal((true, "set with SQL"), (stored.IsDeleted, stored.Description));
+    }
+
+    [Fact]
+    public async Task OverlappingChange_IsDetectedWhenTheClockHasNotMoved()
+    {
+        using var factory = await CreateFactoryAsync();
+        await using var first = factory.CreateContext();
+        await using var second = factory.CreateContext();
+        var (policy, stalePolicy) = (await LoadPolicyAsync(first), await LoadPolicyAsync(second));
+        var (secret, staleSecret) = (await first.Secrets.SingleAsync(), await second.Secrets.SingleAsync());
+        var (policyTime, secretTime) = (policy.UpdatedAt, secret.UpdatedAt);
+
+        // Nobody sets UpdatedAt, as if the clock still showed the time of the previous change.
+        policy.Description = "first";
+        await new PolicyRepository(first).UpdateAsync(policy);
+        secret.Description = "first";
+        await new SecretRepository(first).UpdateAsync(secret);
+        stalePolicy.IsEnabled = false;
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => new PolicyRepository(second).UpdateAsync(stalePolicy));
+        second.Entry(stalePolicy).State = EntityState.Detached;
+
+        // Nothing but the concurrency check is left to do for this one.
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => new SecretRepository(second).UpdateAsync(staleSecret));
+
+        // PostgreSQL stores microseconds, and the value in memory must be the stored one.
+        Assert.Equal(policyTime.AddMicroseconds(1), policy.UpdatedAt);
+        Assert.Equal(secretTime.AddMicroseconds(1), secret.UpdatedAt);
+        Assert.Equal(0, policy.UpdatedAt.Ticks % TimeSpan.TicksPerMicrosecond);
+
+        Task<Policy> LoadPolicyAsync(DbContext context) =>
+            context.Set<Policy>().SingleAsync(candidate => candidate.Id == factory.StoredPolicy.Id);
     }
 
     [Theory]

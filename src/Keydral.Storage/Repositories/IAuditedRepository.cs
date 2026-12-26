@@ -17,5 +17,8 @@ public interface IAuditedRepository<T> : IRepository<T> where T : class
     /// <summary>
     /// Update an entity together with the audit entry that describes the change.
     /// </summary>
+    /// <exception cref="Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException">
+    /// The entity has been changed since it was loaded. Nothing was saved.
+    /// </exception>
     Task<T> UpdateWithAuditAsync(T entity, AuditLog auditLog, CancellationToken cancellationToken = default);
 }

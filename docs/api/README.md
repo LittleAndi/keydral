@@ -201,6 +201,7 @@ Create a new secret or update an existing one. Always creates a new version.
 
 - `400 Bad Request`: Invalid input
 - `403 Forbidden`: User lacks write permission
+- `409 Conflict`: The secret was changed by another request at the same time, so nothing was changed
 - `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
@@ -228,6 +229,7 @@ Soft-delete a secret (marks as inactive, preserves history).
 
 - `404 Not Found`: Secret not found
 - `403 Forbidden`: User lacks delete permission
+- `409 Conflict`: The secret was changed by another request at the same time, so nothing was changed
 - `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
@@ -301,13 +303,14 @@ Restore a secret to a previous version.
 **Errors:**
 
 - `403 Forbidden`: User lacks write permission
+- `409 Conflict`: The secret was changed by another request at the same time, so nothing was changed
 - `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
 
 ## 🛡️ Policy Endpoints (Admin Only)
 
-Every policy endpoint returns `403 Forbidden` without the `secret-admin` role. A change that cannot be recorded in the [audit log](#what-is-recorded) is not made and returns `503 Service Unavailable`.
+Every policy endpoint returns `403 Forbidden` without the `secret-admin` role. A change that cannot be recorded in the [audit log](#what-is-recorded) is not made and returns `503 Service Unavailable`. An update or deletion returns `409 Conflict`, and changes nothing, if another request changed the policy at the same time.
 
 ### List Policies
 
@@ -434,7 +437,7 @@ Every request has one entry with the user, the action, the resource, the source 
 - **Source addresses** of IPv4 clients are stored as plain IPv4 (`192.0.2.1`, not `::ffff:192.0.2.1`).
 - **Not recorded:** health endpoints, paths in `AuditLogging:IgnorePaths`, and requests rejected by the [per-IP limit](#per-ip-global-limit). `AuditLogging:Enabled` and `IgnorePaths` never turn off entries about secrets and policies.
 
-**If the audit log is unavailable**, the API does not return secret values and does not change secrets or policies. Those requests return `503 Service Unavailable`. A change and its `SUCCESS` entry are saved in one transaction. Other requests still work, because they neither return secret values nor change anything, and an administrator may need them to find the cause: lists, searches, version history, reading policies and the audit log. Denied requests still return `403`. The missing entries are reported as errors in the application log (`Failed to save audit entry`).
+**If the audit log is unavailable**, the API does not return secret values and does not change secrets or policies. Those requests return `503 Service Unavailable`. A change and its `SUCCESS` entry are saved in one transaction. Other requests still work, because they neither return secret values nor change anything, and an administrator may need them to find the cause: lists, searches, version history, reading policies and the audit log. Denied requests still return `403`. The missing entries are reported as errors in the application log (`Failed to save audit entry`). An entry that is not saved together with a change is given up after 5 seconds and is not tried again.
 
 ### List Audit Logs
 
@@ -627,6 +630,14 @@ Resource not found
   "status": 404,
   "detail": "Secret 'db-password' not found"
 }
+```
+
+### 409 Conflict
+
+Another request changed the same secret or policy after this request had loaded it. Nothing was saved, and the API does not try again. Get the current state, and repeat the request if it is still needed. The audit log has a `FAILED` entry with status 409. The body is a JSON string:
+
+```json
+"Changed by another request at the same time. Nothing was saved."
 ```
 
 ### 500 Internal Server Error

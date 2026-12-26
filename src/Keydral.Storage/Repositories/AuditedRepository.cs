@@ -33,7 +33,7 @@ public abstract class AuditedRepository<T> : Repository<T>, IAuditedRepository<T
     public async Task<T> UpdateWithAuditAsync(T entity, AuditLog auditLog, CancellationToken cancellationToken = default)
     {
         // One SaveChangesAsync call is one transaction.
-        Context.Set<T>().Update(entity);
+        MarkUpdated(entity);
         Context.AuditLogs.Add(auditLog);
         await Context.SaveChangesAsync(cancellationToken);
         return entity;

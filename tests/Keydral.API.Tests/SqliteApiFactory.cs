@@ -1,9 +1,11 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -28,6 +30,7 @@ public sealed class SqliteApiFactory : KeydralApiFactory
     private readonly SqliteConnection _keepAlive;
     private readonly Action<IServiceCollection>? _configureServices;
     private readonly Dictionary<string, string> _settings;
+    private readonly SaveObserver _saves = new();
 
     /// <param name="enforceForeignKeys">
     /// Creating and updating secrets breaks a foreign key, so those changes fail when keys are enforced.
@@ -51,6 +54,16 @@ public sealed class SqliteApiFactory : KeydralApiFactory
 
     public Guid SecretId { get; } = Guid.NewGuid();
 
+    /// <summary>
+    /// The command timeout of every save the API has tried, in seconds. Null is the default.
+    /// </summary>
+    public IReadOnlyCollection<int?> SaveTimeouts => _saves.Timeouts;
+
+    /// <summary>
+    /// Run something when the API has loaded and changed its data, but has not saved it yet.
+    /// </summary>
+    public void BeforeNextSave(Func<Task> action) => _saves.BeforeNext = action;
+
     public Policy StoredPolicy { get; } = new()
     {
         Name = "everyone-reads-shared",
@@ -71,7 +84,7 @@ public sealed class SqliteApiFactory : KeydralApiFactory
         {
             services.RemoveAll<DbContextOptions<ApplicationDbContext>>();
             services.RemoveAll<IDbContextOptionsConfiguration<ApplicationDbContext>>();
-            services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(_connectionString));
+            services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(_connectionString).AddInterceptors(_saves));
 
             services.RemoveAll<ISecretRepository>();
             services.RemoveAll<IPolicyRepository>();
@@ -193,6 +206,23 @@ public sealed class SqliteApiFactory : KeydralApiFactory
         catch (Exception ex) when (ex is not (HttpRequestException or OperationCanceledException))
         {
             return (HttpStatusCode.InternalServerError, string.Empty);
+        }
+    }
+
+    private sealed class SaveObserver : SaveChangesInterceptor
+    {
+        public ConcurrentQueue<int?> Timeouts { get; } = new();
+
+        public Func<Task>? BeforeNext;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Timeouts.Enqueue(eventData.Context!.Database.GetCommandTimeout());
+            if (Interlocked.Exchange(ref BeforeNext, null) is { } action)
+                await action();
+
+            return result;
         }
     }
 }

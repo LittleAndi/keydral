@@ -6,6 +6,7 @@ using Keydral.Core.Authentication;
 using Keydral.Core.Authorization;
 using Keydral.Storage.Repositories;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.EntityFrameworkCore;
 
 namespace Keydral.API.Endpoints;
 
@@ -182,7 +183,7 @@ public static class PolicyEndpoints
     /// <summary>
     /// Update an existing policy (requires admin role).
     /// </summary>
-    private static async Task<Results<Ok<PolicyResponse>, NotFound, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdatePolicy(
+    private static async Task<Results<Ok<PolicyResponse>, NotFound, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdatePolicy(
         Guid id,
         UpdatePolicyRequest request,
         HttpContext context,
@@ -259,6 +260,11 @@ public static class PolicyEndpoints
 
             return TypedResults.Ok(MapToDto(policy));
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
+            return TypedResults.Conflict(AuditTrail.ConcurrentChange);
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error updating policy {Id}", id);
@@ -270,7 +276,7 @@ public static class PolicyEndpoints
     /// <summary>
     /// Delete a policy (soft delete, requires admin role).
     /// </summary>
-    private static async Task<Results<NoContent, NotFound, ForbidHttpResult, UnauthorizedHttpResult>> DeletePolicy(
+    private static async Task<Results<NoContent, NotFound, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> DeletePolicy(
         Guid id,
         HttpContext context,
         IPolicyRepository policyRepository,
@@ -309,6 +315,11 @@ public static class PolicyEndpoints
                 change: PolicySnapshot.DescribeDelete(PolicySnapshot.From(policy)));
 
             return TypedResults.NoContent();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
+            return TypedResults.Conflict(AuditTrail.ConcurrentChange);
         }
         catch (Exception ex)
         {
