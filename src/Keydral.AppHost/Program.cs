@@ -12,7 +12,7 @@ var keycloak = builder.AddKeycloak("keycloak", 8080)
     .WaitFor(postgres);
 
 // API — waits for infrastructure, receives injected connection strings
-builder.AddProject<Projects.Keydral_API>("keydral-api", launchProfileName: "https")
+builder.AddDotnetProject("keydral-api", "../Keydral.API/Keydral.API.csproj", options => options.LaunchProfileName = "https")
     .WithReference(postgres)
     .WithEnvironment("Keycloak__Url", keycloak.GetEndpoint("http"))
     .WithEnvironment("Keycloak__Realm", "keydral")
