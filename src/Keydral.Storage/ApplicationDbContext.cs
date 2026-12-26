@@ -105,6 +105,9 @@ public class ApplicationDbContext : DbContext
         modelBuilder.Entity<SecretVersion>(entity =>
         {
             entity.HasKey(e => e.Id);
+
+            // The ID is set in code. Otherwise a version added to Secret.Versions would be taken for a stored one.
+            entity.Property(e => e.Id).ValueGeneratedNever();
             entity.Property(e => e.EncryptedValue).IsRequired();
             entity.HasIndex(e => new { e.SecretId, e.VersionNumber }).IsUnique();
 

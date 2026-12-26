@@ -75,7 +75,7 @@ public class AuditEntriesTests
             "create" => ("CREATE", "POST", "/api/secrets", NewSecret, 201),
             "update" => ("UPDATE", "PUT", secret, NewSecret, 200),
             "delete" => ("DELETE", "DELETE", secret, null, 204),
-            "restore" => ("UPDATE", "POST", $"{secret}/restore/1", null, 501),
+            "restore" => ("UPDATE", "POST", $"{secret}/restore/1", null, 200),
             "policy-list" => ("READ", "GET", "/api/policies", null, 200),
             "policy-read" => ("READ", "GET", policy, null, 200),
             "policy-create" => ("CREATE", "POST", "/api/policies", NewPolicy, 201),
@@ -85,17 +85,15 @@ public class AuditEntriesTests
         };
     }
 
-    public static TheoryData<string> SecretOperations => ["read", "versions", "create", "update", "delete"];
+    public static TheoryData<string> SecretOperations => ["read", "versions", "create", "update", "restore", "delete"];
 
     public static TheoryData<string> PolicyOperations =>
         ["policy-list", "policy-read", "policy-create", "policy-update", "policy-delete"];
 
-    public static TheoryData<string> SupportedOperations => [.. SecretOperations, .. PolicyOperations];
-
-    public static TheoryData<string> AllOperations => [.. SupportedOperations, "restore"];
+    public static TheoryData<string> AllOperations => [.. SecretOperations, .. PolicyOperations];
 
     public static TheoryData<string> Changes =>
-        ["create", "update", "delete", "policy-create", "policy-update", "policy-delete"];
+        ["create", "update", "restore", "delete", "policy-create", "policy-update", "policy-delete"];
 
     private static bool IsPolicyOperation(string operation) => operation.StartsWith("policy");
 
@@ -110,7 +108,7 @@ public class AuditEntriesTests
     }
 
     [Theory]
-    [MemberData(nameof(SupportedOperations))]
+    [MemberData(nameof(AllOperations))]
     public async Task Success_HasOneEntryWithUserActionAndResource(string operation)
     {
         using var factory = await CreateFactoryAsync();
@@ -248,6 +246,10 @@ public class AuditEntriesTests
     [Theory]
     [InlineData("create", "INSERT ON Secrets", 400)]
     [InlineData("update", "UPDATE ON Secrets", 400)]
+    [InlineData("restore", "UPDATE ON Secrets", 500)]
+    [InlineData("create", "INSERT ON SecretVersions", 400)]
+    [InlineData("update", "INSERT ON SecretVersions", 400)]
+    [InlineData("restore", "INSERT ON SecretVersions", 500)]
     [InlineData("delete", "UPDATE ON Secrets", 500)]
     [InlineData("policy-create", "INSERT ON Policies", 400)]
     [InlineData("policy-update", "UPDATE ON Policies", 400)]
@@ -270,10 +272,29 @@ public class AuditEntriesTests
         Assert.DoesNotContain("internal-detail", entry.ErrorMessage);
     }
 
+    [Fact]
+    public async Task Restore_EntryNamesBothVersions()
+    {
+        using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+
+        var (status, _) = await SendAsync("restore", factory, client);
+        var entry = Assert.Single(await factory.GetEntriesAsync());
+        var details = JsonDocument.Parse(entry.Metadata!).RootElement;
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(
+            ("restore", 1, 4),
+            (details.GetProperty("operation").GetString(), details.GetProperty("version").GetInt32(), details.GetProperty("newVersion").GetInt32()));
+        Assert.Equal(factory.SecretId, entry.SecretId);
+    }
+
     [Theory]
-    [InlineData(1)]
-    [InlineData(99)]
-    public async Task Restore_ChangesNothingAndHasOneFailedEntry(int version)
+    [InlineData(2)]
+    [InlineData(4)]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task RestoreOfMissingVersion_ChangesNothingAndHasOneFailedEntry(int version)
     {
         using var factory = await CreateFactoryAsync();
         using var client = CreateWriter(factory);
@@ -282,12 +303,12 @@ public class AuditEntriesTests
         var (status, body) = await SqliteApiFactory.SendAsync(client, "POST", $"/api/secrets/app-key/restore/{version}");
         var entry = Assert.Single(await factory.GetEntriesAsync());
 
-        Assert.Equal(HttpStatusCode.NotImplemented, status);
+        Assert.Equal(HttpStatusCode.NotFound, status);
         Assert.Contains("Nothing was changed", body);
         Assert.Equal(before, await factory.GetStoredStateAsync());
-        Assert.Equal(("UPDATE", "FAILED", (int?)501, "wendy"), (entry.Action, entry.Result, entry.StatusCode, entry.Actor));
+        Assert.Equal(("UPDATE", "FAILED", (int?)404, "wendy"), (entry.Action, entry.Result, entry.StatusCode, entry.Actor));
         Assert.Contains("restore", entry.Metadata);
-        Assert.Contains("not supported", entry.ErrorMessage);
+        Assert.Contains("no such version", entry.ErrorMessage);
     }
 
     [Fact]
@@ -361,6 +382,7 @@ public class AuditEntriesTests
     [Theory]
     [InlineData("read", new[] { 5, 5 })]
     [InlineData("update", new[] { 0, 5, 5 })]
+    [InlineData("restore", new[] { 0, 5, 5 })]
     [InlineData("delete", new[] { 0, 5, 5 })]
     [InlineData("policy-update", new[] { 0, 5, 5 })]
     public async Task AuditStoreFails_SeparateEntriesHaveAShortTimeout(string operation, int[] expectedTimeouts)
@@ -433,6 +455,11 @@ public class AuditEntriesTests
     [Theory]
     [InlineData("update", "update")]
     [InlineData("update", "delete")]
+    [InlineData("update", "restore")]
+    [InlineData("restore", "update")]
+    [InlineData("restore", "restore")]
+    [InlineData("restore", "delete")]
+    [InlineData("delete", "restore")]
     [InlineData("delete", "update")]
     [InlineData("policy-update", "policy-update")]
     [InlineData("policy-update", "policy-delete")]
@@ -654,7 +681,7 @@ public class AuditEntriesTests
         {
             using (client)
             {
-                foreach (var operation in new[] { "read", "create", "update", "restore", "delete" })
+                foreach (var operation in new[] { "read", "versions", "create", "update", "restore", "delete" })
                     await SendAsync(operation, factory, client);
                 await SqliteApiFactory.SendAsync(client, "PUT", "/api/secrets/other", NewSecret);
             }
@@ -663,7 +690,7 @@ public class AuditEntriesTests
         var entries = await factory.GetEntriesAsync();
         var text = JsonSerializer.Serialize(entries);
 
-        Assert.Equal(18, entries.Count);
+        Assert.Equal(21, entries.Count);
         Assert.Contains("app-key", text);
         Assert.DoesNotContain("plaintext", text);
     }

@@ -74,6 +74,19 @@ public class PolicyEnforcementTests
         factory.MockSecretRepository
             .Setup(repository => repository.GetSecretVersionsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([new SecretVersion { VersionNumber = 1 }]);
+        factory.MockSecretRepository
+            .Setup(repository => repository.GetSecretVersionAsync(secretId, 1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SecretVersion
+            {
+                VersionNumber = 1,
+                EncryptedValue = encrypted.EncryptedData,
+                EncryptedDataKey = encrypted.EncryptedDataKey,
+                InitializationVector = encrypted.InitializationVector,
+                AuthenticationTag = encrypted.AuthenticationTag,
+                KeyInitializationVector = encrypted.KeyInitializationVector,
+                KeyAuthenticationTag = encrypted.KeyAuthenticationTag,
+                EncryptionKeyId = encrypted.EncryptionKeyId
+            });
 
         return factory;
     }
@@ -116,7 +129,7 @@ public class PolicyEnforcementTests
         {
             ("GET", "/api/secrets/db-password", HttpStatusCode.OK),
             ("PUT", "/api/secrets/db-password", HttpStatusCode.OK),
-            ("POST", "/api/secrets/db-password/restore/1", HttpStatusCode.NotImplemented),
+            ("POST", "/api/secrets/db-password/restore/1", HttpStatusCode.OK),
             ("POST", "/api/secrets", HttpStatusCode.Created),
             ("DELETE", "/api/secrets/db-password", HttpStatusCode.NoContent)
         })

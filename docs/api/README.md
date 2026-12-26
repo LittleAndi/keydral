@@ -225,7 +225,7 @@ Create a new secret. An existing secret is never changed, even if two requests c
 
 **PUT** `/api/secrets/{name}`
 
-Update the secret with this name, or create it if it does not exist. An update replaces the value and increases the version number. To be sure that no existing secret is changed, use [POST](#create-secret).
+Update the secret with this name, or create it if it does not exist. An update replaces the value and increases the version number. The earlier value stays in the [version history](#get-secret-versions). To be sure that no existing secret is changed, use [POST](#create-secret).
 
 **Path Parameters:**
 
@@ -258,7 +258,7 @@ In an update, a `description` or `tags` that is omitted or `null` keeps its stor
 
 **DELETE** `/api/secrets/{name}`
 
-Soft-delete a secret (marks as inactive). The name stays in use.
+Soft-delete a secret (marks as inactive). The name stays in use. The encrypted values of all versions stay in the database, but they can no longer be listed or restored.
 
 **Path Parameters:**
 
@@ -279,7 +279,9 @@ Soft-delete a secret (marks as inactive). The name stays in use.
 
 **GET** `/api/secrets/{name}/versions`
 
-Retrieve version history for a secret.
+List the versions of a secret, oldest first. The list never contains values. Every create, update and restore adds a version, and all versions are kept.
+
+Values that were replaced before version history was added are not in the list: see [Upgrading: Version History](../deployment.md#upgrading-version-history).
 
 **Path Parameters:**
 
@@ -290,19 +292,29 @@ Retrieve version history for a secret.
 ```json
 [
   {
-    "versionNumber": 3,
-    "changeDescription": "Initial creation",
+    "versionNumber": 1,
+    "changeDescription": null,
     "createdAt": "2026-03-15T10:30:00Z",
     "createdBy": "john@example.com"
   },
   {
-    "versionNumber": 4,
-    "changeDescription": "Updated for production",
+    "versionNumber": 2,
+    "changeDescription": null,
     "createdAt": "2026-03-15T11:00:00Z",
     "createdBy": "john@example.com"
+  },
+  {
+    "versionNumber": 3,
+    "changeDescription": "Restored from version 1",
+    "createdAt": "2026-03-15T12:00:00Z",
+    "createdBy": "jane@example.com"
   }
 ]
 ```
+
+- `changeDescription`: Set by a restore, otherwise `null`
+- `createdBy`: The user who stored this version. `null` if that is not known
+- A secret that does not exist, or is deleted, has an empty list
 
 **Errors:**
 
@@ -314,26 +326,34 @@ Retrieve version history for a secret.
 
 **POST** `/api/secrets/{name}/restore/{version}`
 
-**Not supported yet** ([#39](https://github.com/LittleAndi/keydral/issues/39)). Earlier values are not stored, so the request changes nothing and returns `501 Not Implemented`:
-
-```json
-{
-  "type": "https://tools.ietf.org/html/rfc9110#section-15.6.2",
-  "title": "Restore is not supported",
-  "status": 501,
-  "detail": "Restoring earlier versions is not supported yet. Nothing was changed."
-}
-```
+Make the value of an earlier version the current value. It is stored as a new version with the next number, so no version is changed and no number is used twice. The description and tags of the secret stay as they are. The request has no body.
 
 **Path Parameters:**
 
 - `name` (string): Secret name (URL-encoded)
-- `version` (int): Version number to restore to
+- `version` (int): Number of the version whose value is restored
 
-**Other errors:**
+**Response:** `200 OK`. `version` is the number of the new version. The value is not included, because a user can have write permission without read permission.
 
-- `404 Not Found`: Secret not found
-- `403 Forbidden`: User lacks write permission
+```json
+{
+  "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+  "name": "db-password",
+  "description": "Optional description",
+  "version": 3,
+  "updatedAt": "2026-03-15T12:00:00Z",
+  "createdBy": "john@example.com",
+  "tags": "production,backend"
+}
+```
+
+**Errors:**
+
+- `403 Forbidden`: User lacks write permission. The answer is the same whether or not the secret or the version exists
+- `404 Not Found`: The secret or the version was not found
+- `409 Conflict`: The secret was changed by another request at the same time, so nothing was changed
+- `500 Internal Server Error`: The version cannot be decrypted, for example because [another master key](../SETUP.md#master-key) protects it. Nothing was changed
+- `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
 
@@ -455,7 +475,7 @@ Every request has one entry with the user, the action, the resource, the source 
 | Read a secret value | `READ` | `Secret` |
 | List the versions of a secret | `LIST_VERSIONS` | `Secret` |
 | Create, update or delete a secret | `CREATE`, `UPDATE`, `DELETE`. A `PUT` is recorded as `CREATE` if the secret does not exist, and as `UPDATE` if access is denied | `Secret` |
-| Restore a secret | `UPDATE`, with `"operation": "restore"` and the version in `metadata` | `Secret` |
+| Restore a secret | `UPDATE`, with `"operation": "restore"`, the restored `version` and the `newVersion` in `metadata` | `Secret` |
 | List or read policies | `READ` | `Policy` |
 | Create, update or delete a policy | `CREATE`, `UPDATE`, `DELETE` | `Policy` |
 | Everything else, such as lists, searches and requests that never reach an operation (`401`, `429`, invalid JSON) | From the HTTP method, or `FAILED_ACCESS` for status 400 and above | First part of the path after `/api`, such as `SECRETS` or `AUDIT-LOGS` |

@@ -11,6 +11,7 @@ using Keydral.Core;
 using Keydral.Core.Authorization;
 using Keydral.Core.Authentication;
 using Keydral.Encryption;
+using Keydral.Encryption.Models;
 using Keydral.Storage.Entities;
 using Keydral.Storage.Repositories;
 using System.Diagnostics;
@@ -31,7 +32,7 @@ public static class SecretEndpoints
     private const string NameExists = "A secret with this name already exists. Nothing was saved.";
     private const string NameOfDeletedSecret = "The name belongs to a deleted secret and cannot be used again. Nothing was saved.";
     private const string UnreadableValue = "The stored value cannot be decrypted";
-    private const string RestoreUnavailable = "Restoring earlier versions is not supported yet. Nothing was changed.";
+    private const string VersionNotFound = "The secret has no such version. Nothing was changed.";
 
     public static void MapSecretEndpoints(this WebApplication app)
     {
@@ -75,7 +76,7 @@ public static class SecretEndpoints
 
         group.MapPost("/{name}/restore/{version}", RestoreSecretVersion)
             .WithName("RestoreSecretVersion")
-            .WithDescription("Restore a secret to a previous version")
+            .WithDescription("Store the value of an earlier version as a new version")
             .WithMetadata(new EndpointRateLimitPolicy(RateLimitingExtensions.PostSecretsPolicy));
     }
 
@@ -223,7 +224,7 @@ public static class SecretEndpoints
 
             // Decrypt the secret value
             var decryptedValue = await encryptionService.DecryptAsync(
-                new Encryption.Models.EncryptedSecret(
+                new EncryptedSecret(
                     secret.EncryptedValue,
                     secret.EncryptedDataKey ?? string.Empty,
                     secret.InitializationVector ?? string.Empty,
@@ -357,20 +358,12 @@ public static class SecretEndpoints
             Id = secretId,
             Name = name,
             Description = request.Description,
-            EncryptedValue = encryptedSecret.EncryptedData,
-            EncryptionKeyId = encryptedSecret.EncryptionKeyId,
-            InitializationVector = encryptedSecret.InitializationVector,
-            AuthenticationTag = encryptedSecret.AuthenticationTag,
-            EncryptedDataKey = encryptedSecret.EncryptedDataKey,
-            KeyInitializationVector = encryptedSecret.KeyInitializationVector,
-            KeyAuthenticationTag = encryptedSecret.KeyAuthenticationTag,
-            CurrentVersion = firstVersion,
             CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow,
             CreatedBy = userContext.Username,
             Tags = request.Tags,
             IsDeleted = false
         };
+        SetValue(secret, encryptedSecret, firstVersion, userContext);
 
         try
         {
@@ -462,15 +455,7 @@ public static class SecretEndpoints
                 request.Value, new EncryptionContext(secret.Id, secret.Name, newVersion));
 
             // Update secret
-            secret.EncryptedValue = encryptedSecret.EncryptedData;
-            secret.EncryptionKeyId = encryptedSecret.EncryptionKeyId;
-            secret.InitializationVector = encryptedSecret.InitializationVector;
-            secret.AuthenticationTag = encryptedSecret.AuthenticationTag;
-            secret.EncryptedDataKey = encryptedSecret.EncryptedDataKey;
-            secret.KeyInitializationVector = encryptedSecret.KeyInitializationVector;
-            secret.KeyAuthenticationTag = encryptedSecret.KeyAuthenticationTag;
-            secret.CurrentVersion = newVersion;
-            secret.UpdatedAt = DateTime.UtcNow;
+            SetValue(secret, encryptedSecret, newVersion, userContext);
             secret.Description = request.Description ?? secret.Description;
             secret.Tags = request.Tags ?? secret.Tags;
 
@@ -624,14 +609,15 @@ public static class SecretEndpoints
     }
 
     /// <summary>
-    /// Restore a secret to a previous version. Not supported yet: earlier values are not stored, and the
-    /// stored value belongs to the current version number only.
+    /// Store the value of an earlier version as a new version. The earlier version is not changed. The answer
+    /// does not contain the value, because the user may be allowed to write the secret but not to read it.
     /// </summary>
-    private static async Task<Results<NotFound, ForbidHttpResult, UnauthorizedHttpResult, ProblemHttpResult>> RestoreSecretVersion(
+    private static async Task<Results<Ok<SecretListItemResponse>, NotFound<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult, ProblemHttpResult>> RestoreSecretVersion(
         string name,
         int version,
         HttpContext context,
         ISecretRepository secretRepository,
+        IEncryptionService encryptionService,
         IRbacPolicyEngine policyEngine,
         AuditTrail auditTrail,
         ILogger<Program> logger)
@@ -659,20 +645,91 @@ public static class SecretEndpoints
             if (secret == null || secret.IsDeleted)
             {
                 auditTrail.FailureReason = SecretNotFound;
-                return TypedResults.NotFound();
+                return TypedResults.NotFound(SecretNotFound);
             }
 
-            auditTrail.FailureReason = RestoreUnavailable;
-            return TypedResults.Problem(
-                statusCode: StatusCodes.Status501NotImplemented,
-                title: "Restore is not supported",
-                detail: RestoreUnavailable);
+            var earlier = await secretRepository.GetSecretVersionAsync(secret.Id, version);
+            if (earlier == null)
+            {
+                auditTrail.FailureReason = VersionNotFound;
+                return TypedResults.NotFound(VersionNotFound);
+            }
+
+            // The stored value belongs to the earlier version number, so it must be encrypted again.
+            var value = await encryptionService.DecryptAsync(
+                new EncryptedSecret(
+                    earlier.EncryptedValue,
+                    earlier.EncryptedDataKey,
+                    earlier.InitializationVector,
+                    earlier.AuthenticationTag,
+                    earlier.KeyInitializationVector,
+                    earlier.KeyAuthenticationTag,
+                    earlier.EncryptionKeyId),
+                new EncryptionContext(secret.Id, secret.Name, earlier.VersionNumber));
+            var newVersion = secret.CurrentVersion + 1;
+            var encryptedSecret = await encryptionService.EncryptAsync(
+                value, new EncryptionContext(secret.Id, secret.Name, newVersion));
+            SetValue(secret, encryptedSecret, newVersion, userContext, $"Restored from version {version}");
+
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status200OK,
+                entry => secretRepository.UpdateWithAuditAsync(secret, entry),
+                secret.Id,
+                change: new() { ["newVersion"] = newVersion });
+
+            return TypedResults.Ok(SearchFilterService.ToSecretListItem(secret));
+        }
+        catch (SecretDecryptionException ex)
+        {
+            // The reason is for administrators only.
+            logger.LogError(ex, "Cannot decrypt version {Version} of secret {Name}: {Reason}", version, name, ex.Message);
+            auditTrail.FailureReason = UnreadableValue;
+            return TypedResults.Problem(statusCode: StatusCodes.Status500InternalServerError, title: UnreadableValue);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
+            return TypedResults.Conflict(AuditTrail.ConcurrentChange);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Error restoring secret {Name} to version {Version}", name, version);
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status500InternalServerError, "Failed to restore secret");
             throw;
         }
+    }
+
+    /// <summary>
+    /// Give a secret a new current value, and add the value to its version history. Both are saved with the
+    /// secret. The value must be encrypted for this version number.
+    /// </summary>
+    private static void SetValue(
+        Secret secret, EncryptedSecret encrypted, int version, UserContext userContext, string? changeDescription = null)
+    {
+        secret.EncryptedValue = encrypted.EncryptedData;
+        secret.EncryptedDataKey = encrypted.EncryptedDataKey;
+        secret.InitializationVector = encrypted.InitializationVector;
+        secret.AuthenticationTag = encrypted.AuthenticationTag;
+        secret.KeyInitializationVector = encrypted.KeyInitializationVector;
+        secret.KeyAuthenticationTag = encrypted.KeyAuthenticationTag;
+        secret.EncryptionKeyId = encrypted.EncryptionKeyId;
+        secret.CurrentVersion = version;
+        secret.UpdatedAt = DateTime.UtcNow;
+        secret.Versions.Add(new SecretVersion
+        {
+            SecretId = secret.Id,
+            VersionNumber = version,
+            EncryptedValue = encrypted.EncryptedData,
+            EncryptedDataKey = encrypted.EncryptedDataKey,
+            InitializationVector = encrypted.InitializationVector,
+            AuthenticationTag = encrypted.AuthenticationTag,
+            KeyInitializationVector = encrypted.KeyInitializationVector,
+            KeyAuthenticationTag = encrypted.KeyAuthenticationTag,
+            EncryptionKeyId = encrypted.EncryptionKeyId,
+            CreatedAt = secret.UpdatedAt,
+            CreatedBy = userContext.Username,
+            ChangeDescription = changeDescription
+        });
     }
 
     /// <summary>

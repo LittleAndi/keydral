@@ -5,6 +5,7 @@ using Keydral.API.Tests.Utilities;
 using Keydral.Encryption;
 using Keydral.Encryption.Configuration;
 using Keydral.Encryption.Extensions;
+using Keydral.Encryption.Models;
 using Keydral.Storage.Entities;
 using Keydral.Storage.Repositories;
 using Microsoft.AspNetCore.Hosting;
@@ -243,12 +244,206 @@ public abstract class StoredSecretTests
         Assert.Equal((before.EncryptedValue, before.UpdatedAt, true), (after.EncryptedValue, after.UpdatedAt, after.IsDeleted));
     }
 
-    protected static HttpClient CreateWriter(WebApplicationFactory<Program> factory)
+    public virtual async Task EarlierVersionsCanBeListedAndRestored()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var values = new[] { NewValue("första 秘密"), NewValue("second"), NewValue("third") };
+        var name = await CreateAsync(client, values[0]);
+        var path = $"/api/secrets/{name}";
+        foreach (var value in values[1..])
+            await DatabaseApiFactory.SendAsync(client, "PUT", path, new { value, description = "kept", tags = "a,b" });
+
+        var (restored, answer) = await DatabaseApiFactory.SendAsync(client, "POST", $"{path}/restore/1");
+        var afterFirst = await ReadAsync(client, name);
+        await DatabaseApiFactory.SendAsync(client, "POST", $"{path}/restore/2");
+        var afterSecond = await ReadAsync(client, name);
+        await DatabaseApiFactory.SendAsync(client, "PUT", path, new { value = NewValue("last") });
+        var (listed, list) = await DatabaseApiFactory.SendAsync(client, "GET", $"{path}/versions");
+        var secret = await GetSecretAsync(factory, name);
+        var versions = await GetVersionsAsync(factory, name);
+        var encryption = factory.Services.GetRequiredService<IEncryptionService>();
+        var storedValues = new List<string>();
+        foreach (var version in versions)
+        {
+            storedValues.Add(await encryption.DecryptAsync(
+                new EncryptedSecret(
+                    version.EncryptedValue, version.EncryptedDataKey, version.InitializationVector, version.AuthenticationTag,
+                    version.KeyInitializationVector, version.KeyAuthenticationTag, version.EncryptionKeyId),
+                new EncryptionContext(secret.Id, name, version.VersionNumber)));
+        }
+
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.OK), (restored, listed));
+        Assert.Equal(((values[0], 4), (values[1], 5)), (afterFirst, afterSecond));
+        Assert.Equal(4, JsonDocument.Parse(answer).RootElement.GetProperty("version").GetInt32());
+        Assert.Equal(("kept", "a,b", 6), (secret.Description, secret.Tags, secret.CurrentVersion));
+        Assert.Equal([values[0], values[1], values[2], values[0], values[1], NewValue("last")], storedValues);
+        Assert.Equal(versions.Count, versions.Select(version => version.EncryptedValue).Distinct().Count());
+        Assert.Equal(secret.EncryptedValue, versions[^1].EncryptedValue);
+
+        var items = JsonDocument.Parse(list).RootElement.EnumerateArray().ToList();
+        Assert.Equal([1, 2, 3, 4, 5, 6], items.Select(item => item.GetProperty("versionNumber").GetInt32()));
+        Assert.Equal(
+            [null, null, null, "Restored from version 1", "Restored from version 2", null],
+            items.Select(item => item.GetProperty("changeDescription").GetString()));
+        Assert.All(items, item =>
+        {
+            Assert.Equal(secret.CreatedBy, item.GetProperty("createdBy").GetString());
+            Assert.Equal(
+                ["changeDescription", "createdAt", "createdBy", "versionNumber"],
+                item.EnumerateObject().Select(property => property.Name).Order());
+        });
+        foreach (var text in new[] { answer, list })
+        {
+            Assert.DoesNotContain("plaintext", text);
+            Assert.All(versions, version => Assert.DoesNotContain(version.EncryptedValue, text));
+        }
+    }
+
+    /// <summary>
+    /// An API instance without version history can still save values after the migration.
+    /// </summary>
+    public virtual async Task ValueStoredWithoutHistoryIsKeptWhenItIsReplaced()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var value = NewValue("without history");
+        var name = await CreateAsync(client, value);
+        var path = $"/api/secrets/{name}";
+        await using (var context = factory.CreateContext())
+            await context.SecretVersions.ExecuteDeleteAsync();
+
+        var (missing, _) = await DatabaseApiFactory.SendAsync(client, "POST", $"{path}/restore/1");
+        var (updated, _) = await DatabaseApiFactory.SendAsync(client, "PUT", path, new { value = NewValue("newer") });
+        var versions = await GetVersionsAsync(factory, name);
+        var secret = await GetSecretAsync(factory, name);
+        var (restored, _) = await DatabaseApiFactory.SendAsync(client, "POST", $"{path}/restore/1");
+
+        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.OK, HttpStatusCode.OK), (missing, updated, restored));
+        Assert.Equal([1, 2], versions.Select(version => version.VersionNumber));
+        Assert.Equal(secret.CreatedBy, versions[0].CreatedBy);
+        Assert.Equal(secret.CreatedAt, versions[0].CreatedAt, TimeSpan.FromSeconds(1));
+        Assert.Equal((value, 3), await ReadAsync(client, name));
+    }
+
+    public virtual async Task VersionThatCannotBeDecryptedIsNotRestored()
+    {
+        await using var factory = await CreateFactoryAsync();
+        await using var changed = factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.AddEncryption(new TestMasterKeyProvider(0x42), new EncryptionOptions { Provider = "none" })));
+        using var client = CreateWriter(factory);
+        using var changedClient = CreateWriter(changed);
+        var name = await CreateAsync(client, NewValue("first"));
+        await DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{name}", new { value = NewValue("second") });
+
+        // The master key of the version is not loaded.
+        await AssertCannotBeRestoredAsync(changedClient);
+
+        // The value of version 2 is put in the row of version 1.
+        var second = (await GetVersionsAsync(factory, name))[1];
+        await using (var context = factory.CreateContext())
+        {
+            await context.SecretVersions.Where(version => version.VersionNumber == 1).ExecuteUpdateAsync(update => update
+                .SetProperty(version => version.EncryptedValue, second.EncryptedValue)
+                .SetProperty(version => version.EncryptedDataKey, second.EncryptedDataKey)
+                .SetProperty(version => version.InitializationVector, second.InitializationVector)
+                .SetProperty(version => version.AuthenticationTag, second.AuthenticationTag)
+                .SetProperty(version => version.KeyInitializationVector, second.KeyInitializationVector)
+                .SetProperty(version => version.KeyAuthenticationTag, second.KeyAuthenticationTag));
+        }
+
+        await AssertCannotBeRestoredAsync(client);
+        Assert.Equal((NewValue("second"), 2), await ReadAsync(client, name));
+        Assert.Equal(2, (await GetVersionsAsync(factory, name)).Count);
+
+        async Task AssertCannotBeRestoredAsync(HttpClient sender)
+        {
+            var (status, body) = await DatabaseApiFactory.SendAsync(sender, "POST", $"/api/secrets/{name}/restore/1");
+            var entry = (await factory.GetEntriesAsync())[^1];
+
+            Assert.Equal(HttpStatusCode.InternalServerError, status);
+            Assert.Equal("The stored value cannot be decrypted", JsonDocument.Parse(body).RootElement.GetProperty("title").GetString());
+            Assert.DoesNotContain(MasterKey.ToString(), body);
+            Assert.Equal(("UPDATE", "FAILED", (int?)500), (entry.Action, entry.Result, entry.StatusCode));
+            Assert.Equal("The stored value cannot be decrypted", entry.ErrorMessage);
+        }
+    }
+
+    public virtual async Task RestoringRequiresWriteAccessAndDoesNotRevealTheValue()
+    {
+        await using var factory = await CreateFactoryAsync();
+        await using (var context = factory.CreateContext())
+        {
+            foreach (var action in new[] { "read", "write" })
+            {
+                context.Policies.Add(new Policy
+                {
+                    Name = $"{action}-only",
+                    Principal = $"role:{action}-only",
+                    ResourcePattern = "/secrets/**",
+                    Effect = "Allow",
+                    Actions = $"secrets:{action}"
+                });
+            }
+
+            await context.SaveChangesAsync();
+        }
+
+        using var writer = CreateWriter(factory);
+        using var readOnly = CreateClient(factory, "read-only");
+        using var writeOnly = CreateClient(factory, "write-only");
+        var name = await CreateAsync(writer, NewValue("first"));
+        var path = $"/api/secrets/{name}";
+
+        var (deniedRestore, _) = await DatabaseApiFactory.SendAsync(readOnly, "POST", $"{path}/restore/1");
+        var versionsAfterDenied = await GetVersionsAsync(factory, name);
+        var (allowedList, _) = await DatabaseApiFactory.SendAsync(readOnly, "GET", $"{path}/versions");
+        var (allowedRestore, answer) = await DatabaseApiFactory.SendAsync(writeOnly, "POST", $"{path}/restore/1");
+        var (deniedRead, _) = await DatabaseApiFactory.SendAsync(writeOnly, "GET", path);
+        var (deniedList, _) = await DatabaseApiFactory.SendAsync(writeOnly, "GET", $"{path}/versions");
+
+        Assert.Equal((HttpStatusCode.Forbidden, HttpStatusCode.OK), (deniedRestore, allowedList));
+        Assert.Single(versionsAfterDenied);
+        Assert.Equal(
+            (HttpStatusCode.OK, HttpStatusCode.Forbidden, HttpStatusCode.Forbidden), (allowedRestore, deniedRead, deniedList));
+        Assert.False(JsonDocument.Parse(answer).RootElement.TryGetProperty("value", out _));
+        Assert.DoesNotContain("plaintext", answer);
+    }
+
+    public virtual async Task VersionsOfDeletedSecretAreKeptButNotAvailable()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var name = await CreateAsync(client, NewValue("first"));
+        var path = $"/api/secrets/{name}";
+        await DatabaseApiFactory.SendAsync(client, "PUT", path, new { value = NewValue("second") });
+
+        await DatabaseApiFactory.SendAsync(client, "DELETE", path);
+        var (listed, list) = await DatabaseApiFactory.SendAsync(client, "GET", $"{path}/versions");
+        var (restored, _) = await DatabaseApiFactory.SendAsync(client, "POST", $"{path}/restore/1");
+
+        Assert.Equal((HttpStatusCode.OK, "[]", HttpStatusCode.NotFound), (listed, list, restored));
+        Assert.Equal([1, 2], (await GetVersionsAsync(factory, name)).Select(version => version.VersionNumber));
+        Assert.True((await GetSecretAsync(factory, name)).IsDeleted);
+    }
+
+    protected static HttpClient CreateWriter(WebApplicationFactory<Program> factory) => CreateClient(factory, "secret-writer");
+
+    private static HttpClient CreateClient(WebApplicationFactory<Program> factory, string role)
     {
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Add("X-Test-User", Guid.NewGuid().ToString());
-        client.DefaultRequestHeaders.Add("X-Test-Roles", "secret-writer");
+        client.DefaultRequestHeaders.Add("X-Test-Roles", role);
         return client;
+    }
+
+    protected static async Task<List<SecretVersion>> GetVersionsAsync(DatabaseApiFactory factory, string name)
+    {
+        await using var context = factory.CreateContext();
+        return await context.SecretVersions.AsNoTracking()
+            .Where(version => version.Secret!.Name == name)
+            .OrderBy(version => version.VersionNumber)
+            .ToListAsync();
     }
 
     protected static string NewValue(string text) => $"plaintext {text}";
@@ -361,6 +556,26 @@ public class SqliteStoredSecretTests : StoredSecretTests
         ((SqliteApiFactory)factory).RejectAsync("INSERT ON AuditLogs", "NEW.Result = 'SUCCESS'");
 
     [Fact]
+    public override Task EarlierVersionsCanBeListedAndRestored() =>
+        base.EarlierVersionsCanBeListedAndRestored();
+
+    [Fact]
+    public override Task ValueStoredWithoutHistoryIsKeptWhenItIsReplaced() =>
+        base.ValueStoredWithoutHistoryIsKeptWhenItIsReplaced();
+
+    [Fact]
+    public override Task VersionThatCannotBeDecryptedIsNotRestored() =>
+        base.VersionThatCannotBeDecryptedIsNotRestored();
+
+    [Fact]
+    public override Task RestoringRequiresWriteAccessAndDoesNotRevealTheValue() =>
+        base.RestoringRequiresWriteAccessAndDoesNotRevealTheValue();
+
+    [Fact]
+    public override Task VersionsOfDeletedSecretAreKeptButNotAvailable() =>
+        base.VersionsOfDeletedSecretAreKeptButNotAvailable();
+
+    [Fact]
     public override Task SecretsCanBeCreatedWithAChosenName() => base.SecretsCanBeCreatedWithAChosenName();
 
     [Fact]
@@ -391,7 +606,8 @@ public class SqliteStoredSecretTests : StoredSecretTests
 /// </summary>
 public class PostgreSqlStoredSecretTests : StoredSecretTests
 {
-    private const string PreviousMigration = "20260315030704_FixSeedTimestamps";
+    private const string BeforeMasterKeys = "20260315030704_FixSeedTimestamps";
+    private const string BeforeVersionHistory = "20261226185522_MasterKeyRegistry";
 
     protected override Task<DatabaseApiFactory> CreateFactoryAsync() => CreateFactoryAsync([]);
 
@@ -411,6 +627,26 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
         await context.Database.ExecuteSqlAsync(
             $"""ALTER TABLE "AuditLogs" ADD CONSTRAINT reject CHECK ("Result" <> 'SUCCESS')""");
     }
+
+    [PostgreSqlFact]
+    public override Task EarlierVersionsCanBeListedAndRestored() =>
+        base.EarlierVersionsCanBeListedAndRestored();
+
+    [PostgreSqlFact]
+    public override Task ValueStoredWithoutHistoryIsKeptWhenItIsReplaced() =>
+        base.ValueStoredWithoutHistoryIsKeptWhenItIsReplaced();
+
+    [PostgreSqlFact]
+    public override Task VersionThatCannotBeDecryptedIsNotRestored() =>
+        base.VersionThatCannotBeDecryptedIsNotRestored();
+
+    [PostgreSqlFact]
+    public override Task RestoringRequiresWriteAccessAndDoesNotRevealTheValue() =>
+        base.RestoringRequiresWriteAccessAndDoesNotRevealTheValue();
+
+    [PostgreSqlFact]
+    public override Task VersionsOfDeletedSecretAreKeptButNotAvailable() =>
+        base.VersionsOfDeletedSecretAreKeptButNotAvailable();
 
     [PostgreSqlFact]
     public override Task SecretsCanBeCreatedWithAChosenName() => base.SecretsCanBeCreatedWithAChosenName();
@@ -541,7 +777,7 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
         await using var factory = new PostgreSqlApiFactory();
         await using (var context = factory.CreateContext())
         {
-            await context.GetService<IMigrator>().MigrateAsync(PreviousMigration);
+            await context.GetService<IMigrator>().MigrateAsync(BeforeMasterKeys);
             context.Policies.Add(DatabaseApiFactory.NewWriterPolicy());
             await context.SaveChangesAsync();
 
@@ -564,5 +800,66 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
 
         Assert.Equal(HttpStatusCode.OK, updated);
         Assert.Equal((value, 2), await ReadAsync(client, "older"));
+
+        // The value from the earlier version can never be decrypted, so it is not in the history.
+        Assert.Equal([2], (await GetVersionsAsync(factory, "older")).Select(version => version.VersionNumber));
+    }
+
+    [PostgreSqlFact]
+    public async Task HistoryOfExistingSecretsStartsWithTheirCurrentValue()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var (value, otherValue) = (NewValue("current"), NewValue("other"));
+        var name = await CreateAsync(client, NewValue("lost"));
+        var otherName = await CreateAsync(client, otherValue);
+        await DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{name}", new { value });
+        await using (var context = factory.CreateContext())
+        {
+            await context.GetService<IMigrator>().MigrateAsync(BeforeVersionHistory);
+            await context.Database.MigrateAsync();
+        }
+
+        var current = await ReadAsync(client, name);
+        var versions = await GetVersionsAsync(factory, name);
+        var otherVersion = Assert.Single(await GetVersionsAsync(factory, otherName));
+        var secret = await GetSecretAsync(factory, name);
+        await DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{name}", new { value = NewValue("newer") });
+        var (lost, _) = await DatabaseApiFactory.SendAsync(client, "POST", $"/api/secrets/{name}/restore/1");
+        var (restored, _) = await DatabaseApiFactory.SendAsync(client, "POST", $"/api/secrets/{name}/restore/2");
+        await DatabaseApiFactory.SendAsync(client, "POST", $"/api/secrets/{otherName}/restore/1");
+
+        Assert.Equal((value, 2), current);
+        Assert.Equal((2, null, secret.UpdatedAt), Assert.Single(versions.Select(version => (version.VersionNumber, version.CreatedBy, version.CreatedAt))));
+        Assert.Equal((1, (await GetSecretAsync(factory, otherName)).CreatedBy), (otherVersion.VersionNumber, otherVersion.CreatedBy));
+        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.OK), (lost, restored));
+        Assert.Equal((value, 4), await ReadAsync(client, name));
+        Assert.Equal((otherValue, 2), await ReadAsync(client, otherName));
+    }
+
+    [PostgreSqlFact]
+    public async Task OverlappingRestoresAndUpdatesSaveOneVersion()
+    {
+        const string save = "UPDATE \"Secrets\"";
+        const string copyOfReplacedValue = "FROM \"Secrets\" s";
+        foreach (var (first, second, overlap) in new[] { ("PUT", "POST", save), ("POST", "POST", save), ("PUT", "PUT", copyOfReplacedValue) })
+        {
+            await using var factory = await CreateFactoryAsync(new CommandBarrier(overlap, 2));
+            using var client = CreateWriter(factory);
+            var name = await CreateAsync(client, NewValue("original"));
+            if (overlap == copyOfReplacedValue)
+            {
+                await using var context = factory.CreateContext();
+                await context.SecretVersions.ExecuteDeleteAsync();
+            }
+
+            var answers = await Task.WhenAll(new[] { first, second }.Select(method => method == "PUT"
+                ? DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{name}", new { value = NewValue("changed") })
+                : DatabaseApiFactory.SendAsync(client, "POST", $"/api/secrets/{name}/restore/1")));
+
+            Assert.Equal([HttpStatusCode.OK, HttpStatusCode.Conflict], answers.Select(answer => answer.Status).Order());
+            Assert.Equal([1, 2], (await GetVersionsAsync(factory, name)).Select(version => version.VersionNumber));
+            Assert.Equal(2, (await ReadAsync(client, name)).Version);
+        }
     }
 }

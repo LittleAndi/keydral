@@ -686,8 +686,21 @@ Creating and updating secrets now works on PostgreSQL. Earlier versions could no
     FOREIGN KEY ("EncryptionKeyId") REFERENCES "EncryptionKeys" ("Id") ON DELETE RESTRICT;
   ```
 
-- **Restoring a version** now returns `501` and changes nothing. Earlier versions of Keydral changed only the version number, not the value.
+- **Restoring a version** works after the next upgrade: see [Version History](#upgrading-version-history).
 - **Back up the master key.** Secrets cannot be read without the key that protected them, and the API now reports when another key is loaded.
+
+### Upgrading: Version History
+
+Keydral now keeps the value of every version of a secret, encrypted, and can [restore](api/README.md#restore-secret-version) it. Earlier versions of Keydral overwrote the previous value.
+
+- **Apply the database migration before you start the new version** (`SecretVersionEncryption`). It adds the missing encryption columns to `"SecretVersions"`. The new version cannot create or update secrets without them.
+- **The history of an existing secret starts with its current value.** The migration copies that value, still encrypted, to `"SecretVersions"` under its current version number. It needs no master key. Values that were overwritten before the upgrade are lost: a secret with version number 5 has no versions 1 to 4, and restoring one of them returns `404`. `createdBy` is `null` for a copied version other than 1, because it was not recorded.
+- **Values that cannot be decrypted are not copied:** those without a complete set of encryption fields, or whose master key is not in `"EncryptionKeys"`. See [Stored Secrets](#upgrading-stored-secrets).
+- **Stop all instances of the earlier version soon after the migration.** They still work, but do not save versions. If one of them changes a secret, the new version copies that value to the history the next time the secret is updated or restored. If the secret is changed twice by earlier instances, the value in between is lost.
+- **The database user needs** `SELECT` and `INSERT` on `"SecretVersions"`.
+- **All versions are kept,** also after a secret is deleted. The table grows with every change. A value that must not exist any more, not even encrypted, has to be removed from the database and its backups by hand.
+- **Undoing the migration deletes the version history.** Current values are not affected.
+- **Clients:** restoring returned `501` before. It now returns `200` with the new version number, without the value.
 
 ### Log Rotation
 
