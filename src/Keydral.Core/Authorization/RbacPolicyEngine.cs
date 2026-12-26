@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Keydral.Core.Authentication;
 using Keydral.Storage.Repositories;
 
@@ -69,11 +70,18 @@ public interface IRbacPolicyEngine
 public class RbacPolicyEngine : IRbacPolicyEngine
 {
     private readonly IPolicyRepository _policyRepository;
+    private readonly ResourceMatcher _resources;
     private List<PolicyRule>? _rules;
 
     public RbacPolicyEngine(IPolicyRepository policyRepository)
+        : this(policyRepository, ResourcePattern.Compile)
+    {
+    }
+
+    internal RbacPolicyEngine(IPolicyRepository policyRepository, Func<string, Regex> compilePattern)
     {
         _policyRepository = policyRepository ?? throw new ArgumentNullException(nameof(policyRepository));
+        _resources = new ResourceMatcher(compilePattern);
     }
 
     /// <summary>
@@ -99,7 +107,7 @@ public class RbacPolicyEngine : IRbacPolicyEngine
             .ToList();
 
         PolicyRule? allow = null;
-        foreach (var rule in _rules.Where(rule => rule.AppliesTo(user, resourcePath, action)))
+        foreach (var rule in _rules.Where(rule => rule.AppliesTo(user, resourcePath, action, _resources)))
         {
             if (!rule.IsAllow)
                 return PolicyDecision.Deny($"Denied by policy: {rule.Id}");

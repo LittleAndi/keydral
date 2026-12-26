@@ -237,6 +237,48 @@ public class PolicyEvaluationTests
         Assert.False(await IsAllowedAsync(deny with { Effect = "Allow" }));
     }
 
+    /// <summary>
+    /// A pattern that is larger than the regex engine accepts.
+    /// </summary>
+    private static readonly string TooLargePattern = "/secrets/" + string.Concat(Enumerable.Repeat("**a", 10_000));
+
+    [Fact]
+    public async Task StoredPolicy_WithTooLargePattern_GrantsNothingAndDeniesEveryResource()
+    {
+        var allow = new TestPolicy("*", "Allow");
+        var deny = new TestPolicy(UserId, "Deny", "secrets:read", TooLargePattern);
+
+        Assert.False(await IsAllowedAsync(deny with { Effect = "Allow" }));
+        Assert.False(await IsAllowedAsync(allow, deny));
+        Assert.True(await IsAllowedAsync(User(), Secret, "secrets:write", allow, deny));
+        Assert.True(await IsAllowedAsync(User("someone-else"), Secret, Read, allow, deny));
+    }
+
+    [Fact]
+    public async Task ResourcePatterns_AreCompiledOnceAndOnlyForMatchingPrincipalAndAction()
+    {
+        var repository = new MockPolicyRepository();
+        repository.AddTestPolicy("*", "/secrets/**", Read, "Allow");
+        repository.AddTestPolicy(UserId, "/secrets/**", "secrets:*", "Allow");
+        repository.AddTestPolicy(UserId, "/secrets/denied-*", Read, "Deny");
+        repository.AddTestPolicy(UserId, TooLargePattern, Read, "Allow");
+        repository.AddTestPolicy(UserId, "/secrets/other-action", "secrets:delete", "Deny");
+        repository.AddTestPolicy("someone-else", "/secrets/other-user", Read, "Deny");
+        repository.AddTestPolicy("role:secret-writer", "/secrets/other-role", Read, "Deny");
+        var compiled = new List<string>();
+        var engine = new RbacPolicyEngine(repository, pattern =>
+        {
+            compiled.Add(pattern);
+            return ResourcePattern.Compile(pattern);
+        });
+
+        Assert.True(await engine.CanPerformAsync(User(), Secret, Read));
+        Assert.True(await engine.CanPerformAsync(User(), "/secrets/other", Read));
+        Assert.False(await engine.CanPerformAsync(User(), "/secrets/denied-1", Read));
+
+        Assert.Equal(["/secrets/**", "/secrets/denied-*", TooLargePattern], compiled);
+    }
+
     [Fact]
     public async Task ManyWildcards_AreMatchedWithoutBacktracking()
     {
