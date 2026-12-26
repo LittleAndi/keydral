@@ -209,7 +209,7 @@ An alternative lightweight option: the dev container spins up the full environme
 ```bash
 cd src/Keydral.API
 dotnet run
-# API available at http://localhost:5001
+# API available at https://localhost:5001 and http://localhost:5186 (first launch profile)
 ```
 
 To apply database migrations:
@@ -353,20 +353,24 @@ Keycloak runs at `http://localhost:8080`. Initial setup:
    - **Username**: `admin`
    - **Password**: `admin` (default, change in production!)
 
+### Create the Keydral Realm
+
+The API expects the `keydral` realm, not `master`. Either import [src/Keydral.AppHost/realm/keydral-realm.json](../src/Keydral.AppHost/realm/keydral-realm.json) (**Create realm** → **Resource file**), or create a realm named `keydral` and the client and roles below by hand.
+
 ### Create Keydral Client
 
-1. Navigate to **Clients** → **Create**
+1. Switch to the `keydral` realm, then navigate to **Clients** → **Create**
 2. **Client ID**: `keydral-api`
 3. **Client Protocol**: `openid-connect`
-4. **Root URL**: `http://localhost:5001`
+4. **Root URL**: `https://localhost:5001`
 5. Click **Save**
 
 ### Configure Client Settings
 
 1. **Settings** tab:
    - **Access Type**: `confidential`
-   - **Valid Redirect URIs**: `http://localhost:5001/swagger/oauth2-redirect.html`, `http://localhost:5001/callback`
-   - **Web Origins**: `http://localhost:5001`
+   - **Valid Redirect URIs**: `https://localhost:5001/callback`
+   - **Web Origins**: `https://localhost:5001`
 2. Click **Save**
 
 ### Get Client Credentials
@@ -379,7 +383,7 @@ Keycloak runs at `http://localhost:8080`. Initial setup:
 {
   "Keycloak": {
     "Url": "http://localhost:8080",
-    "Realm": "master",
+    "Realm": "keydral",
     "ClientId": "keydral-api",
     "ClientSecret": "YOUR_CLIENT_SECRET_HERE"
   }
@@ -395,11 +399,11 @@ Keycloak runs at `http://localhost:8080`. Initial setup:
 
 ### Create Test Roles
 
-1. Navigate to **Roles** → **Create**
+1. In the `keydral` realm, navigate to **Realm roles** → **Create role**
 2. Create roles:
-   - `keydral-admin` - Full access
-   - `keydral-user` - Read/write secrets
-   - `keydral-viewer` - Read-only secrets
+   - `secret-admin` - Full access
+   - `secret-writer` - Read/write secrets
+   - `secret-reader` - Read-only secrets
 
 3. Assign roles to users:
    - Users tab → Select user → Role Mappings → Assign roles
@@ -431,7 +435,9 @@ Expected output:
 
 ```
 info: Microsoft.Hosting.Lifetime[14]
-      Now listening on: http://localhost:5001
+      Now listening on: https://localhost:5001
+info: Microsoft.Hosting.Lifetime[14]
+      Now listening on: http://localhost:5186
 info: Microsoft.Hosting.Lifetime[0]
       Application started. Press Ctrl+C to quit.
 ```
@@ -439,20 +445,19 @@ info: Microsoft.Hosting.Lifetime[0]
 ### Test API Health
 
 ```bash
-curl http://localhost:5001/health
+curl https://localhost:5001/health
 # Response: {"status":"healthy"}
 ```
 
 ---
 
-## Step 6: Access Swagger UI
+## Step 6: Access the Scalar API Reference
 
-Interactive API documentation:
+Interactive API documentation (Development environment only):
 
-1. Navigate to: `http://localhost:5001/swagger`
-2. Click **Authorize** button
-3. Enter Keycloak credentials to get OAuth token
-4. Try API endpoints from the UI
+1. Navigate to: `https://localhost:5001/scalar/v1`
+2. Use a Keycloak access token as a Bearer token
+3. Try API endpoints from the UI
 
 ---
 
@@ -555,7 +560,7 @@ Located at `src/Keydral.API/appsettings.Development.json`:
   },
   "Keycloak": {
     "Url": "http://localhost:8080",
-    "Realm": "master",
+    "Realm": "keydral",
     "ClientId": "keydral-api",
     "ClientSecret": "YOUR_SECRET"
   },
@@ -656,7 +661,7 @@ podman-compose -f .devcontainer/podman-compose.devcontainer.yml down -v
 ```bash
 # Verify Client ID and Secret in appsettings.Development.json
 # Verify Keycloak Authority URL is correct
-# Check that token is from same realm (master)
+# Check that token is from same realm (keydral)
 
 # Clear local token cache
 rm ~/.config/keydral/config.json  # Linux
@@ -704,7 +709,7 @@ After setup is complete:
    keydral secret set myapp-password "super-secret-value"
    ```
 4. **Run Tests**: `dotnet test`
-5. **Explore Swagger**: `http://localhost:5001/swagger`
+5. **Explore the API**: `https://localhost:5001/scalar/v1`
 
 ---
 
