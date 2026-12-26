@@ -18,7 +18,7 @@ public abstract class AuditedRepository<T> : Repository<T>, IAuditedRepository<T
     /// <summary>
     /// Add a new entity together with the audit entry that describes it.
     /// </summary>
-    public async Task<T> AddWithAuditAsync(T entity, AuditLog auditLog, CancellationToken cancellationToken = default)
+    public virtual async Task<T> AddWithAuditAsync(T entity, AuditLog auditLog, CancellationToken cancellationToken = default)
     {
         // One SaveChangesAsync call is one transaction.
         Context.Set<T>().Add(entity);
@@ -30,7 +30,7 @@ public abstract class AuditedRepository<T> : Repository<T>, IAuditedRepository<T
     /// <summary>
     /// Update an entity together with the audit entry that describes the change.
     /// </summary>
-    public async Task<T> UpdateWithAuditAsync(T entity, AuditLog auditLog, CancellationToken cancellationToken = default)
+    public virtual async Task<T> UpdateWithAuditAsync(T entity, AuditLog auditLog, CancellationToken cancellationToken = default)
     {
         // One SaveChangesAsync call is one transaction.
         MarkUpdated(entity);

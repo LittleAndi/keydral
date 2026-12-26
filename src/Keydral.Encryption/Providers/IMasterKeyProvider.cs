@@ -15,11 +15,6 @@ public interface IMasterKeyProvider
     Task<byte[]> GetMasterKeyAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get the master key ID/identifier.
-    /// </summary>
-    Task<string> GetMasterKeyIdAsync(CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// Verify that a master key is available and accessible.
     /// </summary>
     Task<bool> IsMasterKeyAvailableAsync(CancellationToken cancellationToken = default);

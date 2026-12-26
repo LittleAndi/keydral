@@ -123,8 +123,8 @@ public class ApplicationDbContext : DbContext
         modelBuilder.Entity<EncryptionKey>(entity =>
         {
             entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).ValueGeneratedNever();
             entity.Property(e => e.KeyId).IsRequired().HasMaxLength(128);
-            entity.Property(e => e.EncryptedDataKey).IsRequired();
             entity.Property(e => e.Algorithm).IsRequired().HasMaxLength(50);
             entity.Property(e => e.IsActive).HasDefaultValue(true);
 

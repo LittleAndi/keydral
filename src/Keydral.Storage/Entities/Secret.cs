@@ -13,7 +13,8 @@ public class Secret
 
     /// <summary>
     /// Human-readable name/path of the secret (e.g., "db-password", "team-a/api-key").
-    /// Must be unique.
+    /// Must be unique. The encrypted value is tied to the name, so changing the name requires encrypting
+    /// the value again.
     /// </summary>
     public string Name { get; set; } = string.Empty;
 
@@ -48,7 +49,7 @@ public class Secret
     public string? KeyAuthenticationTag { get; set; }
 
     /// <summary>
-    /// Reference to the data key used to encrypt this secret.
+    /// Reference to the master key that encrypted the data key of this secret.
     /// </summary>
     public Guid EncryptionKeyId { get; set; }
 

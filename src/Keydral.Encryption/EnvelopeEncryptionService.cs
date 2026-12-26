@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Keydral.Encryption.Configuration;
 using Keydral.Encryption.Models;
 using Keydral.Encryption.Providers;
@@ -10,36 +11,33 @@ namespace Keydral.Encryption;
 /// Encryption service implementing envelope encryption.
 /// - Master key encrypts data encryption keys (DEKs)
 /// - DEKs encrypt actual secret values
+/// Both are tied to the version of the secret that the value belongs to.
 /// </summary>
 public interface IEncryptionService
 {
     /// <summary>
     /// Encrypt a secret value using envelope encryption.
     /// </summary>
+    /// <param name="secretValue">The value</param>
+    /// <param name="context">The version of the secret that the value will be stored as</param>
+    /// <param name="cancellationToken">Cancellation token</param>
     Task<EncryptedSecret> EncryptAsync(
         string secretValue,
+        EncryptionContext context,
         CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Decrypt an encrypted secret.
     /// </summary>
+    /// <param name="encryptedSecret">The stored value</param>
+    /// <param name="context">The version of the secret that the value is stored as</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <exception cref="SecretDecryptionException">
+    /// The value was encrypted with another master key or for another secret or version, or is damaged.
+    /// </exception>
     Task<string> DecryptAsync(
         EncryptedSecret encryptedSecret,
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Generate a fresh data encryption key and encrypt it with the master key.
-    /// </summary>
-    Task<DataEncryptionKey> GenerateDataEncryptionKeyAsync(
-        CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Decrypt a data encryption key using the master key.
-    /// </summary>
-    Task<DataEncryptionKey> DecryptDataEncryptionKeyAsync(
-        byte[] encryptedKeyBytes,
-        byte[] iv,
-        byte[] authTag,
+        EncryptionContext context,
         CancellationToken cancellationToken = default);
 }
 
@@ -51,6 +49,8 @@ public class EnvelopeEncryptionService : IEncryptionService
     private readonly IMasterKeyProvider _masterKeyProvider;
     private readonly bool _secureWipeEnabled;
     private const string SupportedAlgorithm = "AES-256-GCM";
+    private const string ValuePurpose = "keydral/secret-value";
+    private const string DataKeyPurpose = "keydral/data-key";
     private const int KeySizeInBytes = 32; // 256 bits
     private const int IVSizeInBytes = 12; // 96 bits (standard for GCM)
     private const int TagSizeInBytes = 16; // 128 bits (GCM tag)
@@ -79,36 +79,44 @@ public class EnvelopeEncryptionService : IEncryptionService
     /// 1. Generate a random data encryption key (DEK)
     /// 2. Encrypt the DEK with the master key
     /// 3. Encrypt the secret with the DEK
-    /// 4. Return encrypted secret + encrypted DEK + IVs + auth tags
+    /// 4. Return encrypted secret + encrypted DEK + IVs + auth tags + master key ID
     /// </summary>
     public async Task<EncryptedSecret> EncryptAsync(
         string secretValue,
+        EncryptionContext context,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrEmpty(secretValue))
             throw new ArgumentException("Secret value cannot be empty", nameof(secretValue));
+        ArgumentNullException.ThrowIfNull(context);
 
-        // Generate a fresh data encryption key
-        var dek = await GenerateDataEncryptionKeyAsync(cancellationToken);
+        // The provider may cache the master key, so it must not be wiped here.
+        var masterKey = await _masterKeyProvider.GetMasterKeyAsync(cancellationToken);
+        var masterKeyId = MasterKeyId.Derive(masterKey);
 
+        var dek = new byte[KeySizeInBytes];
+        byte[]? valueBytes = null;
         try
         {
-            // Encrypt the secret with the DEK
-            var (encryptedData, dataIv, dataTag) = EncryptWithDek(secretValue, dek.KeyBytes);
+            RandomNumberGenerator.Fill(dek);
+            valueBytes = Encoding.UTF8.GetBytes(secretValue);
+
+            var (encryptedDek, keyIv, keyTag) = Encrypt(dek, masterKey, context.ToAssociatedData(DataKeyPurpose, masterKeyId));
+            var (encryptedData, dataIv, dataTag) = Encrypt(valueBytes, dek, context.ToAssociatedData(ValuePurpose, masterKeyId));
 
             return new EncryptedSecret(
                 encryptedData: Convert.ToBase64String(encryptedData),
-                encryptedDataKey: Convert.ToBase64String(dek.EncryptedKeyBytes),
+                encryptedDataKey: Convert.ToBase64String(encryptedDek),
                 initializationVector: Convert.ToBase64String(dataIv),
                 authenticationTag: Convert.ToBase64String(dataTag),
-                keyInitializationVector: Convert.ToBase64String(dek.InitializationVector),
-                keyAuthenticationTag: Convert.ToBase64String(dek.AuthenticationTag),
-                encryptionKeyId: dek.KeyId);
+                keyInitializationVector: Convert.ToBase64String(keyIv),
+                keyAuthenticationTag: Convert.ToBase64String(keyTag),
+                encryptionKeyId: masterKeyId);
         }
         finally
         {
-            // Secure cleanup
-            WipeKeyMaterial(dek.KeyBytes);
+            Wipe(dek);
+            Wipe(valueBytes);
         }
     }
 
@@ -119,170 +127,94 @@ public class EnvelopeEncryptionService : IEncryptionService
     /// </summary>
     public async Task<string> DecryptAsync(
         EncryptedSecret encryptedSecret,
+        EncryptionContext context,
         CancellationToken cancellationToken = default)
     {
-        if (encryptedSecret == null)
-            throw new ArgumentNullException(nameof(encryptedSecret));
+        ArgumentNullException.ThrowIfNull(encryptedSecret);
+        ArgumentNullException.ThrowIfNull(context);
 
-        var encryptedKeyBytes = Convert.FromBase64String(encryptedSecret.EncryptedDataKey);
-        var keyIv = Convert.FromBase64String(encryptedSecret.KeyInitializationVector);
-        var keyAuthTag = Convert.FromBase64String(encryptedSecret.KeyAuthenticationTag);
+        // The provider may cache the master key, so it must not be wiped here.
+        var masterKey = await _masterKeyProvider.GetMasterKeyAsync(cancellationToken);
+        var masterKeyId = MasterKeyId.Derive(masterKey);
+        if (encryptedSecret.EncryptionKeyId != masterKeyId)
+            throw new SecretDecryptionException(
+                $"The value was encrypted with master key {encryptedSecret.EncryptionKeyId}, " +
+                $"but the loaded master key is {masterKeyId}");
 
-        // Decrypt the data encryption key
-        var dek = await DecryptDataEncryptionKeyAsync(encryptedKeyBytes, keyIv, keyAuthTag, cancellationToken);
-
+        byte[]? dek = null;
+        byte[]? valueBytes = null;
         try
         {
-            // Decrypt the secret with the DEK
-            var encryptedData = Convert.FromBase64String(encryptedSecret.EncryptedData);
-            var dataIv = Convert.FromBase64String(encryptedSecret.InitializationVector);
-            var dataAuthTag = Convert.FromBase64String(encryptedSecret.AuthenticationTag);
+            dek = Decrypt(
+                encryptedSecret.EncryptedDataKey,
+                encryptedSecret.KeyInitializationVector,
+                encryptedSecret.KeyAuthenticationTag,
+                masterKey,
+                context.ToAssociatedData(DataKeyPurpose, masterKeyId));
+            valueBytes = Decrypt(
+                encryptedSecret.EncryptedData,
+                encryptedSecret.InitializationVector,
+                encryptedSecret.AuthenticationTag,
+                dek,
+                context.ToAssociatedData(ValuePurpose, masterKeyId));
 
-            return DecryptWithDek(encryptedData, dek.KeyBytes, dataIv, dataAuthTag);
+            return Encoding.UTF8.GetString(valueBytes);
+        }
+        catch (Exception ex) when (ex is CryptographicException or FormatException or ArgumentException)
+        {
+            // Wrong base64, wrong lengths and failed authentication all mean the same: this is not the value
+            // that was stored for this version of the secret.
+            throw new SecretDecryptionException(
+                $"The stored value is damaged, or does not belong to version {context.Version} of secret {context.SecretId} with its current name", ex);
         }
         finally
         {
-            // Secure cleanup
-            WipeKeyMaterial(dek.KeyBytes);
+            Wipe(dek);
+            Wipe(valueBytes);
         }
     }
 
     /// <summary>
-    /// Generate a fresh data encryption key and encrypt it with the master key.
+    /// Wipe keys and values from memory using the configured wipe strategy.
     /// </summary>
-    public async Task<DataEncryptionKey> GenerateDataEncryptionKeyAsync(
-        CancellationToken cancellationToken = default)
+    private void Wipe(byte[]? bytes)
     {
-        // Generate a random DEK
-        using var rng = RandomNumberGenerator.Create();
-        var dekBytes = new byte[KeySizeInBytes];
-        rng.GetBytes(dekBytes);
+        if (bytes == null)
+            return;
 
-        // Encrypt the DEK with the master key
-        var masterKey = await _masterKeyProvider.GetMasterKeyAsync(cancellationToken);
-        var (encryptedDek, dekIv, dekTag) = EncryptWithMasterKey(dekBytes, masterKey);
-
-        return new DataEncryptionKey(dekBytes, encryptedDek, dekIv, dekTag);
-    }
-
-    /// <summary>
-    /// Decrypt a data encryption key using the master key.
-    /// </summary>
-    public async Task<DataEncryptionKey> DecryptDataEncryptionKeyAsync(
-        byte[] encryptedKeyBytes,
-        byte[] iv,
-        byte[] authTag,
-        CancellationToken cancellationToken = default)
-    {
-        if (encryptedKeyBytes == null || encryptedKeyBytes.Length == 0)
-            throw new ArgumentException("Encrypted key bytes cannot be empty", nameof(encryptedKeyBytes));
-        if (iv == null || iv.Length != IVSizeInBytes)
-            throw new ArgumentException($"IV must be {IVSizeInBytes} bytes", nameof(iv));
-        if (authTag == null || authTag.Length != TagSizeInBytes)
-            throw new ArgumentException($"Auth tag must be {TagSizeInBytes} bytes", nameof(authTag));
-
-        var masterKey = await _masterKeyProvider.GetMasterKeyAsync(cancellationToken);
-
-        try
-        {
-            var dekBytes = DecryptWithMasterKey(encryptedKeyBytes, masterKey, iv, authTag);
-            return new DataEncryptionKey(dekBytes, encryptedKeyBytes, iv, authTag);
-        }
-        finally
-        {
-            // Note: We don't zero the master key here because the provider may be caching it.
-            // The provider is responsible for securing the master key.
-            // Zeroing it here could corrupt cached keys in providers like FileBasedMasterKeyProvider.
-        }
-    }
-
-    /// <summary>
-    /// Wipe key material from memory using the configured wipe strategy.
-    /// </summary>
-    private void WipeKeyMaterial(byte[] keyBytes)
-    {
         if (_secureWipeEnabled)
-            SecureMemory.SecureWipeBytes(keyBytes);
+            SecureMemory.SecureWipeBytes(bytes);
         else
-            SecureMemory.ZeroBytes(keyBytes);
+            SecureMemory.ZeroBytes(bytes);
     }
 
     /// <summary>
-    /// Encrypt data with the data encryption key using AES-256-GCM.
+    /// Encrypt data with AES-256-GCM and a random IV.
     /// </summary>
-    private static (byte[] ciphertext, byte[] iv, byte[] authTag) EncryptWithDek(
-        string plaintext,
-        byte[] dek)
+    private static (byte[] ciphertext, byte[] iv, byte[] authTag) Encrypt(byte[] plaintext, byte[] key, byte[] associatedData)
     {
-        using (var cipher = new AesGcm(dek, TagSizeInBytes))
-        {
-            using var rng = RandomNumberGenerator.Create();
-            var iv = new byte[IVSizeInBytes];
-            rng.GetBytes(iv);
+        using var cipher = new AesGcm(key, TagSizeInBytes);
+        var iv = RandomNumberGenerator.GetBytes(IVSizeInBytes);
+        var ciphertext = new byte[plaintext.Length];
+        var authTag = new byte[TagSizeInBytes];
 
-            var plaintextBytes = System.Text.Encoding.UTF8.GetBytes(plaintext);
-            var ciphertext = new byte[plaintextBytes.Length];
-            var authTag = new byte[TagSizeInBytes];
+        cipher.Encrypt(iv, plaintext, ciphertext, authTag, associatedData);
 
-            cipher.Encrypt(iv, plaintextBytes, ciphertext, authTag);
-
-            return (ciphertext, iv, authTag);
-        }
+        return (ciphertext, iv, authTag);
     }
 
     /// <summary>
-    /// Decrypt data using the data encryption key.
+    /// Decrypt base64-encoded data with AES-256-GCM. The caller must wipe the result.
     /// </summary>
-    private static string DecryptWithDek(
-        byte[] ciphertext,
-        byte[] dek,
-        byte[] iv,
-        byte[] authTag)
+    private static byte[] Decrypt(string ciphertext, string iv, string authTag, byte[] key, byte[] associatedData)
     {
-        using (var cipher = new AesGcm(dek, TagSizeInBytes))
-        {
-            var plaintext = new byte[ciphertext.Length];
-            cipher.Decrypt(iv, ciphertext, authTag, plaintext);
-            return System.Text.Encoding.UTF8.GetString(plaintext);
-        }
-    }
+        using var cipher = new AesGcm(key, TagSizeInBytes);
+        var ciphertextBytes = Convert.FromBase64String(ciphertext);
+        var plaintext = new byte[ciphertextBytes.Length];
 
-    /// <summary>
-    /// Encrypt the data encryption key with the master key.
-    /// </summary>
-    private static (byte[] ciphertext, byte[] iv, byte[] authTag) EncryptWithMasterKey(
-        byte[] dek,
-        byte[] masterKey)
-    {
-        using (var cipher = new AesGcm(masterKey, TagSizeInBytes))
-        {
-            using var rng = RandomNumberGenerator.Create();
-            var iv = new byte[IVSizeInBytes];
-            rng.GetBytes(iv);
+        // Clears the plaintext if the authentication fails.
+        cipher.Decrypt(Convert.FromBase64String(iv), ciphertextBytes, Convert.FromBase64String(authTag), plaintext, associatedData);
 
-            var ciphertext = new byte[dek.Length];
-            var authTag = new byte[TagSizeInBytes];
-
-            cipher.Encrypt(iv, dek, ciphertext, authTag);
-
-            return (ciphertext, iv, authTag);
-        }
-    }
-
-    /// <summary>
-    /// Decrypt the data encryption key using the master key.
-    /// </summary>
-    private static byte[] DecryptWithMasterKey(
-        byte[] ciphertext,
-        byte[] masterKey,
-        byte[] iv,
-        byte[] authTag)
-    {
-        using (var cipher = new AesGcm(masterKey, TagSizeInBytes))
-        {
-            var plaintext = new byte[ciphertext.Length];
-            cipher.Decrypt(iv, ciphertext, authTag, plaintext);
-            return plaintext;
-        }
+        return plaintext;
     }
 }

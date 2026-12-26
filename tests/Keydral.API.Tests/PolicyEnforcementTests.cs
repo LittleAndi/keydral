@@ -38,11 +38,12 @@ public class PolicyEnforcementTests
     {
         var factory = new KeydralApiFactory { UseRealPolicyEngine = true };
         var encryption = factory.Services.GetRequiredService<IEncryptionService>();
-        var encrypted = await encryption.EncryptAsync("value");
+        var secretId = Guid.NewGuid();
+        var encrypted = await encryption.EncryptAsync("value", new EncryptionContext(secretId, "db-password", 1));
         var secrets = new[] { "db-password", "api-key" }
             .Select(name => new Secret
             {
-                Id = Guid.NewGuid(),
+                Id = name == "db-password" ? secretId : Guid.NewGuid(),
                 Name = name,
                 EncryptedValue = encrypted.EncryptedData,
                 EncryptedDataKey = encrypted.EncryptedDataKey,
@@ -73,9 +74,6 @@ public class PolicyEnforcementTests
         factory.MockSecretRepository
             .Setup(repository => repository.GetSecretVersionsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([new SecretVersion { VersionNumber = 1 }]);
-        factory.MockSecretRepository
-            .Setup(repository => repository.GetSecretVersionAsync(It.IsAny<Guid>(), 1, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new SecretVersion { VersionNumber = 1 });
 
         return factory;
     }
@@ -118,7 +116,7 @@ public class PolicyEnforcementTests
         {
             ("GET", "/api/secrets/db-password", HttpStatusCode.OK),
             ("PUT", "/api/secrets/db-password", HttpStatusCode.OK),
-            ("POST", "/api/secrets/db-password/restore/1", HttpStatusCode.OK),
+            ("POST", "/api/secrets/db-password/restore/1", HttpStatusCode.NotImplemented),
             ("POST", "/api/secrets", HttpStatusCode.Created),
             ("DELETE", "/api/secrets/db-password", HttpStatusCode.NoContent)
         })
@@ -130,6 +128,29 @@ public class PolicyEnforcementTests
         denied.MockSecretRepository.Verify(
             repository => repository.AddWithAuditAsync(It.IsAny<Secret>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
         denied.MockSecretRepository.Verify(
+            repository => repository.UpdateWithAuditAsync(It.IsAny<Secret>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// A database can be set up to ignore case when it compares names. Access was checked for the other name.
+    /// </summary>
+    [Theory]
+    [InlineData("GET", "/api/secrets/DB-password")]
+    [InlineData("PUT", "/api/secrets/DB-password")]
+    [InlineData("DELETE", "/api/secrets/DB-password")]
+    [InlineData("POST", "/api/secrets/DB-password/restore/1")]
+    public async Task SecretWithAnotherNameThanRequested_IsNotFound(string method, string path)
+    {
+        using var factory = await CreateFactoryAsync(AllowAll);
+        using var client = CreateClient(factory);
+        var stored = await factory.MockSecretRepository.Object.GetByNameAsync("db-password");
+        factory.MockSecretRepository
+            .Setup(repository => repository.GetByNameAsync("DB-password", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(stored);
+
+        Assert.NotNull(stored);
+        Assert.Equal(HttpStatusCode.NotFound, await SendAsync(client, method, path));
+        factory.MockSecretRepository.Verify(
             repository => repository.UpdateWithAuditAsync(It.IsAny<Secret>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 

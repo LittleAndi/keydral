@@ -660,11 +660,34 @@ Role names must match exactly, including case: a role written as `Secret-Admin` 
 [What is recorded](api/README.md#what-is-recorded) describes the audit entries. There is no database migration, and existing entries are not changed. Check the following when you upgrade:
 
 - **The API needs a working audit log.** If an entry cannot be saved, secret values are not returned, and secrets and policies are not changed (`503`). Alert on `Failed to save audit entry` in the application log. The database user needs `INSERT` on `"AuditLogs"`, and archiving must not lock the table for long. While the table is locked, reading a secret returns `503` after about 10 seconds, because the API tries twice to save an entry. Denied requests and lists are answered after about 5 seconds. A change first waits for the ordinary command timeout (30 seconds by default), so it returns `503` after about 40 seconds.
-- **Overlapping changes:** updating, deleting or restoring a secret, and updating or deleting a policy, now returns `409` if another request changed it at the same time. Nothing is saved, and clients decide whether to repeat the request. The check uses the existing `UpdatedAt` column, so set a new `"UpdatedAt"` if you change these tables with SQL while the API is running.
+- **Overlapping changes:** updating or deleting a secret, and updating or deleting a policy, now returns `409` if another request changed it at the same time. Nothing is saved, and clients decide whether to repeat the request. The check uses the existing `UpdatedAt` column, so set a new `"UpdatedAt"` if you change these tables with SQL while the API is running.
 - **Clients:** a denied operation on a secret now always returns `403`. Earlier versions returned `401` (read, update, delete, restore), `400` (create) or an empty list with `200` (versions). Clients that react to `401` by logging in again no longer do so when access is denied.
 - **Saved queries and alerts:** a request now has one entry. Operations on single secrets and on policies have the resource types `Secret` and `Policy`, also when they fail. Entries from earlier versions can have `SECRETS` and `POLICIES`, so search for both to cover the whole period. Use `result=FAILED` to find failed and denied requests, because `FAILED_ACCESS` is now only used for requests that are not one of these operations.
 - **Source addresses:** earlier versions could store IPv4 addresses as `::ffff:192.0.2.1`. Include both forms when you search older entries with SQL.
 - **Ignored paths:** `/health` and `/alive` are always ignored, in addition to `AuditLogging:IgnorePaths`.
+
+### Upgrading: Stored Secrets
+
+Creating and updating secrets now works on PostgreSQL. Earlier versions could not save them, because each secret refers to a row in `"EncryptionKeys"` that was never added. That table now lists the master keys in use: see [Master Key](SETUP.md#master-key).
+
+- **Apply the database migration before you start the new version** (`MasterKeyRegistry`). It removes two unused columns from `"EncryptionKeys"`. Upgrade all API instances: earlier versions cannot read the values that this version stores.
+- **The database user needs** `SELECT` and `INSERT` on `"EncryptionKeys"`.
+- **No stored secrets need to be converted,** because a database with the original constraints cannot contain any.
+- **If somebody removed the constraint or added rows to `"EncryptionKeys"` by hand,** the database can contain secrets from an earlier version. This version cannot read them, and there is no setting that changes that: reading returns `500`. Read the values with the earlier version **before** you upgrade, and store each of them again with `PUT /api/secrets/{name}` afterwards. This query lists them before the upgrade:
+
+  ```sql
+  SELECT "Name", "UpdatedAt" FROM "Secrets" WHERE NOT "IsDeleted" ORDER BY "Name";
+  ```
+
+  Then put a removed constraint back. This fails as long as a secret from the earlier version remains, also if it is marked as deleted:
+
+  ```sql
+  ALTER TABLE "Secrets" ADD CONSTRAINT "FK_Secrets_EncryptionKeys_EncryptionKeyId"
+    FOREIGN KEY ("EncryptionKeyId") REFERENCES "EncryptionKeys" ("Id") ON DELETE RESTRICT;
+  ```
+
+- **Restoring a version** now returns `501` and changes nothing. Earlier versions of Keydral changed only the version number, not the value.
+- **Back up the master key.** Secrets cannot be read without the key that protected them, and the API now reports when another key is loaded.
 
 ### Log Rotation
 

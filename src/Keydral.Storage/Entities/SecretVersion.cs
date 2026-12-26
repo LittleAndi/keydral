@@ -32,7 +32,7 @@ public class SecretVersion
     public string EncryptedValue { get; set; } = string.Empty;
 
     /// <summary>
-    /// Reference to the encryption key used for this version.
+    /// Reference to the master key that encrypted the data key of this version.
     /// </summary>
     public Guid EncryptionKeyId { get; set; }
 

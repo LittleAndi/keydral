@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace Keydral.Encryption.Providers;
 
 /// <summary>
@@ -65,6 +67,7 @@ public class KubernetesSecretMasterKeyProvider : IMasterKeyProvider
 
             if (keyBytes.Length != MasterKeySize)
             {
+                CryptographicOperations.ZeroMemory(keyBytes);
                 throw new InvalidOperationException(
                     $"Master key must be 256 bits, but got {keyBytes.Length * 8} bits");
             }
@@ -77,14 +80,6 @@ public class KubernetesSecretMasterKeyProvider : IMasterKeyProvider
             throw new InvalidOperationException(
                 $"Failed to read master key from Kubernetes Secret: {_secretKeyPath}", ex);
         }
-    }
-
-    /// <summary>
-    /// Get the master key identifier from the Secret name.
-    /// </summary>
-    public Task<string> GetMasterKeyIdAsync(CancellationToken cancellationToken = default)
-    {
-        return Task.FromResult("k8s-secret");
     }
 
     /// <summary>
@@ -109,7 +104,7 @@ public class KubernetesSecretMasterKeyProvider : IMasterKeyProvider
     {
         if (_cachedKey != null)
         {
-            Array.Clear(_cachedKey, 0, _cachedKey.Length);
+            CryptographicOperations.ZeroMemory(_cachedKey);
             _cachedKey = null;
         }
     }

@@ -19,9 +19,7 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
 {
     private readonly string _keyFilePath;
     private byte[]? _cachedKey;
-    private string? _keyId;
     private const int MasterKeySize = 32; // 256-bit key
-    private const string DefaultKeyId = "file-based-key";
 
     public string Algorithm => "AES-256-GCM";
     public int KeySizeInBits => MasterKeySize * 8; // 256 bits
@@ -55,7 +53,7 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
         {
             throw new InvalidOperationException(
                 $"Master key file not found at: {_keyFilePath}. " +
-                "Use GenerateMasterKeyFileAsync() to create one.");
+                "To create one, see \"Generate New Master Key\" in docs/SETUP.md.");
         }
 
         try
@@ -78,6 +76,7 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
 
             if (keyBytes.Length != MasterKeySize)
             {
+                CryptographicOperations.ZeroMemory(keyBytes);
                 throw new InvalidOperationException(
                     $"Master key must be {MasterKeySize} bytes ({KeySizeInBits} bits), but got {keyBytes.Length} bytes");
             }
@@ -91,15 +90,6 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
             throw new InvalidOperationException(
                 $"Failed to read master key from file: {_keyFilePath}", ex);
         }
-    }
-
-    /// <summary>
-    /// Get the master key identifier.
-    /// </summary>
-    public Task<string> GetMasterKeyIdAsync(CancellationToken cancellationToken = default)
-    {
-        _keyId ??= DefaultKeyId;
-        return Task.FromResult(_keyId);
     }
 
     /// <summary>
@@ -118,63 +108,13 @@ public class FileBasedMasterKeyProvider : IMasterKeyProvider
     }
 
     /// <summary>
-    /// Generate a new master key and save it to the file.
-    /// Use this to initialize the key file for the first time.
-    /// </summary>
-    public static async Task GenerateMasterKeyFileAsync(string keyFilePath)
-    {
-        if (string.IsNullOrWhiteSpace(keyFilePath))
-            throw new ArgumentException("Key file path cannot be empty", nameof(keyFilePath));
-
-        // Create directory if it doesn't exist
-        var directory = Path.GetDirectoryName(keyFilePath);
-        if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        // Don't overwrite existing key
-        if (File.Exists(keyFilePath))
-        {
-            throw new InvalidOperationException(
-                $"Master key file already exists at: {keyFilePath}. " +
-                "Delete it manually if you want to generate a new key.");
-        }
-
-        // Generate a new 256-bit key
-        using var rng = RandomNumberGenerator.Create();
-        var keyBytes = new byte[32];
-        rng.GetBytes(keyBytes);
-
-        // Save as base64
-        var keyContent = Convert.ToBase64String(keyBytes);
-
-        // Write with restricted permissions
-        await File.WriteAllTextAsync(keyFilePath, keyContent);
-
-        // Set file permissions to read-only for current user (Windows)
-#pragma warning disable CA1416 // Suppress platform-specific warning
-        try
-        {
-            var fileInfo = new FileInfo(keyFilePath);
-            var fileSecurity = fileInfo.GetAccessControl();
-            // Further permission restrictions would be applied here in production
-        }
-        catch
-        {
-            // Non-critical error; key is still usable
-        }
-#pragma warning restore CA1416
-    }
-
-    /// <summary>
     /// Securely clear the cached key from memory.
     /// </summary>
     public void ClearCache()
     {
         if (_cachedKey != null)
         {
-            Array.Clear(_cachedKey, 0, _cachedKey.Length);
+            CryptographicOperations.ZeroMemory(_cachedKey);
             _cachedKey = null;
         }
     }

@@ -33,21 +33,14 @@ There are three supported approaches:
 
 2. Create a master key file. The API encrypts secrets with it. Keep it outside the repository and never commit it.
 
-   macOS / Linux / Git Bash:
+   Run the command for your system in [Generate New Master Key](#generate-new-master-key), and then set the path to the file:
 
    ```bash
-   mkdir -p ~/.keydral
-   (umask 077; set -o noclobber; openssl rand -base64 32 > ~/.keydral/master.key)
-   export Encryption__MasterKeyFilePath="$HOME/.keydral/master.key"
+   export Encryption__MasterKeyFilePath="$HOME/.keydral/master.key"   # macOS / Linux
    ```
 
-   PowerShell 7 on Windows:
-
    ```powershell
-   New-Item -ItemType Directory -Force "$HOME/.keydral" | Out-Null
-   $key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-   $key | Out-File -NoClobber "$HOME/.keydral/master.key"
-   $env:Encryption__MasterKeyFilePath = "$HOME/.keydral/master.key"
+   $env:Encryption__MasterKeyFilePath = "$HOME/.keydral/master.key"   # PowerShell 7 on Windows
    ```
 
    Create the file once, and set the variable in every terminal you start Aspire from. If you lose the key, secrets encrypted with it can't be recovered. The API starts and reports healthy without a key file, but storing or reading a secret then fails.
@@ -547,6 +540,15 @@ dotnet test tests/Keydral.Encryption.Tests/Keydral.Encryption.Tests.csproj
 dotnet test /p:CollectCoverage=true
 ```
 
+### PostgreSQL Tests
+
+Some tests need a PostgreSQL server and are reported as skipped without one. Set `KEYDRAL_TEST_POSTGRES` to the connection string of a user that may create databases. Each test creates its own database and deletes it afterwards. CI always runs them.
+
+```bash
+export KEYDRAL_TEST_POSTGRES="Host=localhost;Port=5432;Username=<user>;Password=<password>;Database=postgres"
+dotnet test tests/Keydral.API.Tests/Keydral.API.Tests.csproj --filter "FullyQualifiedName~PostgreSql"
+```
+
 ### Integration Tests
 
 ```bash
@@ -667,6 +669,37 @@ The `Encryption` section in `appsettings.json` controls envelope encryption beha
 | `SecureWipeEnabled` | `bool` | `true` | When `true`, key material is overwritten with random bytes before zeroing (slower, more secure). When `false`, only a cryptographic zero-wipe is performed. |
 
 > **Important:** Setting `Algorithm` to any value other than `"AES-256-GCM"` — for example `"AES-128-GCM"` or `"ChaCha20"` — will cause Keydral to throw a clear `InvalidOperationException` **at startup** during service registration. No other algorithms are implemented or planned.
+
+### Master Key
+
+The API encrypts each secret value with its own random data key, and encrypts that data key with the master key. Both encryptions are tied to the ID of the secret, its exact name, its version number and the ID of the master key. A secret cannot be renamed today. Changing the name in the database makes the value unreadable, so a future rename has to encrypt the value again.
+
+This detects some changes made directly in the database, but not all:
+
+- **Detected,** so that reading fails: values, data keys or names moved between secrets, and an older value put back without its version number.
+- **Not detected:** a complete older state of the same secret (the encrypted fields together with `CurrentVersion`), a deleted row, changes to other columns such as `Description`, `Tags`, `CreatedBy` and `IsDeleted`, and changes to policies. Setting `IsDeleted` back to false makes a deleted secret readable again.
+
+Restrict write access to the database for this reason.
+
+**The `EncryptionKeys` table lists the master keys that have protected a secret.** It holds IDs and metadata, never keys. The API adds a row in the same transaction as the first secret that uses a master key. The encrypted data keys are stored with the secrets.
+
+**The ID of a master key is calculated from the key** with a one-way function (HMAC-SHA256). The same key has the same ID in every installation, and another key has another ID. The ID does not reveal the key and can be logged. To see which master key protects each secret:
+
+```sql
+SELECT s."Name", s."CurrentVersion", s."EncryptionKeyId" AS "MasterKeyId", k."CreatedAt" AS "KeyFirstUsed"
+FROM "Secrets" s
+LEFT JOIN "EncryptionKeys" k ON k."Id" = s."EncryptionKeyId"
+WHERE NOT s."IsDeleted"
+ORDER BY s."Name";
+```
+
+**If the master key is lost, the secrets it protects are lost.** Nothing in the database can recover them. Keep a backup of the key, separate from the database backups.
+
+**If the master key is replaced,** the API uses the new key after a restart. All API instances must use the same key. Rotation is not supported yet ([#2](https://github.com/LittleAndi/keydral/issues/2)), so existing secrets are not converted:
+
+- Reading a secret that another master key protects returns `500`, and the audit log has a `FAILED` entry. The application log names both keys: `The value was encrypted with master key <ID>, but the loaded master key is <ID>`.
+- Put the earlier key back and restart the API to read those secrets again.
+- Updating a secret stores the new value with the new key. The earlier value is not needed for that.
 
 ### appsettings.Development.json
 
@@ -876,10 +909,28 @@ docker-compose logs -f keycloak
 
 ### Generate New Master Key
 
+These commands create a random master key outside the repository. Only you can read the file from the moment it exists, and an existing key is never overwritten.
+
+macOS / Linux:
+
 ```bash
-# Create a secure random master key outside the repository. Refuses to overwrite an existing key.
 mkdir -p ~/.keydral
 (umask 077; set -o noclobber; openssl rand -base64 32 > ~/.keydral/master.key)
+```
+
+PowerShell 7 on Windows. Use this instead of Git Bash, where `umask` does not restrict access to files:
+
+```powershell
+$path = "$HOME/.keydral/master.key"
+New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+$acl = [Security.AccessControl.FileSecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+$key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$file = [IO.FileSystemAclExtensions]::Create($path, 'CreateNew', 'FullControl', 'None', 4096, 'None', $acl)
+$file.Write([Text.Encoding]::ASCII.GetBytes($key))
+$file.Dispose()
 ```
 
 ---
