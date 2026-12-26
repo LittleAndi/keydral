@@ -2,6 +2,7 @@ using Keydral.API.Models;
 using Keydral.API.Authorization;
 using Keydral.API.Middleware;
 using Keydral.Core.Authentication;
+using Keydral.Core.Authorization;
 using Keydral.Storage.Repositories;
 using Microsoft.AspNetCore.Http.HttpResults;
 
@@ -101,7 +102,7 @@ public static class PolicyEndpoints
     /// Create a new policy (requires admin role).
     /// </summary>
     private static async Task<Results<Created<PolicyResponse>, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> CreatePolicy(
-        CreateUpdatePolicyRequest request,
+        CreatePolicyRequest request,
         HttpContext context,
         IPolicyRepository policyRepository,
         ILogger<Program> logger)
@@ -114,16 +115,6 @@ public static class PolicyEndpoints
 
         try
         {
-            // Validate input
-            if (string.IsNullOrWhiteSpace(request.Name))
-                return TypedResults.BadRequest("Policy name cannot be empty");
-            if (string.IsNullOrWhiteSpace(request.Principal))
-                return TypedResults.BadRequest("Principal cannot be empty");
-            if (string.IsNullOrWhiteSpace(request.Actions))
-                return TypedResults.BadRequest("Actions cannot be empty");
-            if (request.Effect != "Allow" && request.Effect != "Deny")
-                return TypedResults.BadRequest("Effect must be 'Allow' or 'Deny'");
-
             var policy = new Storage.Entities.Policy
             {
                 Name = request.Name,
@@ -138,6 +129,10 @@ public static class PolicyEndpoints
                 CreatedBy = userContext.Username,
                 IsDeleted = false
             };
+
+            var errors = PolicyValidator.Validate(policy);
+            if (errors.Count > 0)
+                return TypedResults.BadRequest(string.Join("; ", errors));
 
             await policyRepository.AddAsync(policy);
 
@@ -155,7 +150,7 @@ public static class PolicyEndpoints
     /// </summary>
     private static async Task<Results<Ok<PolicyResponse>, NotFound, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdatePolicy(
         Guid id,
-        CreateUpdatePolicyRequest request,
+        UpdatePolicyRequest request,
         HttpContext context,
         IPolicyRepository policyRepository,
         ILogger<Program> logger)
@@ -172,14 +167,30 @@ public static class PolicyEndpoints
             if (policy == null || policy.IsDeleted)
                 return TypedResults.NotFound();
 
-            // Update fields
-            policy.Name = request.Name ?? policy.Name;
-            policy.Description = request.Description ?? policy.Description;
-            policy.Principal = request.Principal ?? policy.Principal;
-            policy.ResourcePattern = request.ResourcePattern ?? policy.ResourcePattern;
-            policy.Effect = request.Effect ?? policy.Effect;
-            policy.Actions = request.Actions ?? policy.Actions;
-            policy.IsEnabled = request.IsEnabled;
+            // Validate a copy: the stored entity is tracked, so a change to it would be saved
+            // with the audit log of this request even if the update is rejected.
+            var updated = new Storage.Entities.Policy
+            {
+                Name = request.Name ?? policy.Name,
+                Description = request.Description ?? policy.Description,
+                Principal = request.Principal ?? policy.Principal,
+                ResourcePattern = request.ResourcePattern ?? policy.ResourcePattern,
+                Effect = request.Effect ?? policy.Effect,
+                Actions = request.Actions ?? policy.Actions,
+                IsEnabled = request.IsEnabled ?? policy.IsEnabled
+            };
+
+            var errors = PolicyValidator.Validate(updated);
+            if (errors.Count > 0)
+                return TypedResults.BadRequest(string.Join("; ", errors));
+
+            policy.Name = updated.Name;
+            policy.Description = updated.Description;
+            policy.Principal = updated.Principal;
+            policy.ResourcePattern = updated.ResourcePattern;
+            policy.Effect = updated.Effect;
+            policy.Actions = updated.Actions;
+            policy.IsEnabled = updated.IsEnabled;
             policy.UpdatedAt = DateTime.UtcNow;
 
             await policyRepository.UpdateAsync(policy);

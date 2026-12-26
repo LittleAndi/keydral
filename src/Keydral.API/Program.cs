@@ -1,4 +1,5 @@
 using Keydral.API.Authentication;
+using Keydral.API.Authorization;
 using Keydral.API.Middleware;
 using Keydral.API.Endpoints;
 using Keydral.API.Auditing;
@@ -85,6 +86,7 @@ builder.Services.AddEncryption(builder.Configuration);
 // Add authentication and authorization
 builder.Services.AddKeycloakAuthentication(builder.Configuration, builder.Environment);
 builder.Services.AddAuthenticationAndAuthorization();
+builder.Services.AddHostedService<PolicyStartupCheck>();
 
 // Add audit logging
 builder.Services.AddAuditLogging(builder.Configuration);

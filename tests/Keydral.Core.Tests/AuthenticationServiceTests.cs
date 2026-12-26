@@ -156,7 +156,7 @@ public class RbacPolicyEngineTests
         var policyEngine = new RbacPolicyEngine(mockPolicyRepository);
 
         // Act
-        var decision = await policyEngine.EvaluateAsync("", "/secret-path", "secrets:read");
+        var decision = await policyEngine.EvaluateAsync(new UserContext { Id = "" }, "/secret-path", "secrets:read");
 
         // Assert
         Assert.False(decision.IsAllowed);
@@ -170,7 +170,7 @@ public class RbacPolicyEngineTests
         var policyEngine = new RbacPolicyEngine(mockPolicyRepository);
 
         // Act
-        var decision = await policyEngine.EvaluateAsync("user-123", "", "secrets:read");
+        var decision = await policyEngine.EvaluateAsync(new UserContext { Id = "user-123" }, "", "secrets:read");
 
         // Assert
         Assert.False(decision.IsAllowed);
@@ -184,7 +184,7 @@ public class RbacPolicyEngineTests
         var policyEngine = new RbacPolicyEngine(mockPolicyRepository);
 
         // Act
-        var decision = await policyEngine.EvaluateAsync("user-123", "/secret-path", "");
+        var decision = await policyEngine.EvaluateAsync(new UserContext { Id = "user-123" }, "/secret-path", "");
 
         // Assert
         Assert.False(decision.IsAllowed);
@@ -206,7 +206,7 @@ public class RbacPolicyEngineTests
         );
 
         // Act
-        var canPerform = await policyEngine.CanPerformAsync("user-123", "/team-a/secret", "secrets:read");
+        var canPerform = await policyEngine.CanPerformAsync(new UserContext { Id = "user-123" }, "/team-a/secret", "secrets:read");
 
         // Assert
         Assert.True(canPerform);
@@ -220,7 +220,7 @@ public class RbacPolicyEngineTests
         var policyEngine = new RbacPolicyEngine(mockPolicyRepository);
 
         // Act
-        var canPerform = await policyEngine.CanPerformAsync("user-123", "/team-a/secret", "secrets:read");
+        var canPerform = await policyEngine.CanPerformAsync(new UserContext { Id = "user-123" }, "/team-a/secret", "secrets:read");
 
         // Assert
         Assert.False(canPerform);
@@ -300,37 +300,6 @@ public class MockPolicyRepository : IPolicyRepository
     public Task<IEnumerable<Storage.Entities.Policy>> GetPoliciesByResourcePatternAsync(string resourcePattern, CancellationToken cancellationToken = default)
         => Task.FromResult(_policies.Where(p => p.ResourcePattern == resourcePattern && p.IsEnabled && !p.IsDeleted));
 
-    public Task<IEnumerable<Storage.Entities.Policy>> GetApplicablePoliciesAsync(string principal, string resource, CancellationToken cancellationToken = default)
-    {
-        var allPolicies = _policies.Where(p => p.IsEnabled && !p.IsDeleted).ToList();
-
-        return Task.FromResult(allPolicies
-            .Where(p =>
-            {
-                if (p.Principal != principal && p.Principal != "*")
-                    return false;
-
-                return MatchesResourcePattern(resource, p.ResourcePattern);
-            })
-            .AsEnumerable());
-    }
-
     public Task<IEnumerable<Storage.Entities.Policy>> GetPoliciesByEffectAsync(string effect, CancellationToken cancellationToken = default)
         => Task.FromResult(_policies.Where(p => p.Effect == effect && p.IsEnabled && !p.IsDeleted));
-
-    public Task<bool> CanPerformActionAsync(string principal, string action, string resource, CancellationToken cancellationToken = default)
-        => Task.FromResult(true);
-
-    private static bool MatchesResourcePattern(string resource, string pattern)
-    {
-        if (pattern == "*")
-            return true;
-
-        var regexPattern = System.Text.RegularExpressions.Regex.Escape(pattern)
-            .Replace(@"\*\*", ".*")
-            .Replace(@"\*", "[^/]*");
-
-        var regex = new System.Text.RegularExpressions.Regex($"^{regexPattern}$");
-        return regex.IsMatch(resource);
-    }
 }

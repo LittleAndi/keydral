@@ -1,3 +1,4 @@
+using Keydral.Core.Authentication;
 using Keydral.Storage.Repositories;
 
 namespace Keydral.Core.Authorization;
@@ -36,36 +37,39 @@ public class PolicyDecision
 public interface IRbacPolicyEngine
 {
     /// <summary>
-    /// Evaluate if a principal can perform an action on a resource.
+    /// Evaluate if a user can perform an action on a resource.
     /// </summary>
-    /// <param name="principalId">User or group identifier</param>
-    /// <param name="resourcePath">Resource path pattern (e.g., /team-a/secret)</param>
+    /// <param name="user">Authenticated user, with the roles and groups that policies can refer to</param>
+    /// <param name="resourcePath">Resource path (e.g., /secrets/db-password)</param>
     /// <param name="action">Action to perform (e.g., secrets:read)</param>
     /// <param name="cancellationToken">Cancellation token</param>
     /// <returns>Policy decision with allow/deny and reason</returns>
     Task<PolicyDecision> EvaluateAsync(
-        string principalId,
+        UserContext user,
         string resourcePath,
         string action,
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Check if a principal has explicit permission for an action.
+    /// Check if a user can perform an action on a resource.
     /// </summary>
     Task<bool> CanPerformAsync(
-        string principalId,
+        UserContext user,
         string resourcePath,
         string action,
         CancellationToken cancellationToken = default);
 }
 
 /// <summary>
-/// Default implementation of RBAC policy evaluation.
-/// Uses glob pattern matching for resource paths.
+/// The only implementation of RBAC policy evaluation.
+/// Any matching Deny wins over every Allow, and access is denied when nothing allows it.
+/// Policies are loaded once per instance (one request), so checking many secrets takes one query
+/// and uses the same policies for all of them.
 /// </summary>
 public class RbacPolicyEngine : IRbacPolicyEngine
 {
     private readonly IPolicyRepository _policyRepository;
+    private List<PolicyRule>? _rules;
 
     public RbacPolicyEngine(IPolicyRepository policyRepository)
     {
@@ -73,16 +77,16 @@ public class RbacPolicyEngine : IRbacPolicyEngine
     }
 
     /// <summary>
-    /// Evaluate if a principal can perform an action on a resource.
+    /// Evaluate if a user can perform an action on a resource.
     /// </summary>
     public async Task<PolicyDecision> EvaluateAsync(
-        string principalId,
+        UserContext user,
         string resourcePath,
         string action,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(principalId))
-            return PolicyDecision.Deny("Missing principal ID");
+        if (string.IsNullOrWhiteSpace(user?.Id))
+            return PolicyDecision.Deny("Missing user ID");
 
         if (string.IsNullOrWhiteSpace(resourcePath))
             return PolicyDecision.Deny("Missing resource path");
@@ -90,66 +94,34 @@ public class RbacPolicyEngine : IRbacPolicyEngine
         if (string.IsNullOrWhiteSpace(action))
             return PolicyDecision.Deny("Missing action");
 
-        // Get applicable policies for this principal and resource
-        var applicablePolicies = await _policyRepository.GetApplicablePoliciesAsync(
-            principalId, resourcePath, cancellationToken);
+        _rules ??= (await _policyRepository.GetActivePoliciesAsync(cancellationToken))
+            .Select(policy => new PolicyRule(policy))
+            .ToList();
 
-        // Check for explicit deny first (deny takes precedence)
-        var denyPolicy = applicablePolicies.FirstOrDefault(p => p.Effect == "Deny");
-        if (denyPolicy != null && IsActionInPolicy(denyPolicy, action))
+        PolicyRule? allow = null;
+        foreach (var rule in _rules.Where(rule => rule.AppliesTo(user, resourcePath, action)))
         {
-            return PolicyDecision.Deny($"Denied by policy: {denyPolicy.Id}");
+            if (!rule.IsAllow)
+                return PolicyDecision.Deny($"Denied by policy: {rule.Id}");
+
+            allow ??= rule;
         }
 
-        // Check for allow
-        var allowPolicy = applicablePolicies.FirstOrDefault(p => p.Effect == "Allow" && IsActionInPolicy(p, action));
-        if (allowPolicy != null)
-        {
-            return PolicyDecision.Allow($"Allowed by policy: {allowPolicy.Id}");
-        }
-
-        return PolicyDecision.Deny("No policy allows this action");
+        return allow == null
+            ? PolicyDecision.Deny("No policy allows this action")
+            : PolicyDecision.Allow($"Allowed by policy: {allow.Id}");
     }
 
     /// <summary>
-    /// Check if a principal has explicit permission for an action.
+    /// Check if a user can perform an action on a resource.
     /// </summary>
     public async Task<bool> CanPerformAsync(
-        string principalId,
+        UserContext user,
         string resourcePath,
         string action,
         CancellationToken cancellationToken = default)
     {
-        var decision = await EvaluateAsync(principalId, resourcePath, action, cancellationToken);
+        var decision = await EvaluateAsync(user, resourcePath, action, cancellationToken);
         return decision.IsAllowed;
-    }
-
-    /// <summary>
-    /// Check if an action is included in a policy's actions.
-    /// Supports wildcards (e.g., "secrets:*" matches "secrets:read").
-    /// </summary>
-    private static bool IsActionInPolicy(Storage.Entities.Policy policy, string action)
-    {
-        if (policy?.Actions == null)
-            return false;
-
-        var allowedActions = policy.Actions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-        foreach (var allowedAction in allowedActions)
-        {
-            // Exact match
-            if (allowedAction.Equals(action, StringComparison.OrdinalIgnoreCase))
-                return true;
-
-            // Wildcard match (e.g., "secrets:*" matches "secrets:read")
-            if (allowedAction.EndsWith("*"))
-            {
-                var prefix = allowedAction[..^1]; // Remove the "*"
-                if (action.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-        }
-
-        return false;
     }
 }

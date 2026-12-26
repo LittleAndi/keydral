@@ -4,6 +4,7 @@ using Keydral.API.Middleware;
 using Keydral.API.Models;
 using Keydral.API.RateLimiting;
 using Keydral.API.Search;
+using Keydral.Core.Authentication;
 using Keydral.Core.Authorization;
 using Keydral.Storage.Entities;
 using Keydral.Storage.Repositories;
@@ -71,7 +72,7 @@ public static class SearchEndpoints
                     secretRequest.UpdatedAfter,
                     secretRequest.UpdatedBefore,
                     secretRequest.CreatedBy);
-                var allowedSecrets = await FilterReadableSecretsAsync(candidates, userContext.Id, policyEngine);
+                var allowedSecrets = await FilterReadableSecretsAsync(candidates, userContext, policyEngine);
                 response.Secrets = SearchFilterService.Paginate(
                     allowedSecrets.Select(SearchFilterService.ToSecretListItem), safePageNumber, safePageSize);
             }
@@ -114,7 +115,7 @@ public static class SearchEndpoints
 
     internal static async Task<List<Secret>> FilterReadableSecretsAsync(
         IEnumerable<Secret> secrets,
-        string userId,
+        UserContext userContext,
         IRbacPolicyEngine policyEngine)
     {
         // Policy checks must run sequentially: the policy engine queries the scoped
@@ -122,7 +123,7 @@ public static class SearchEndpoints
         var allowedSecrets = new List<Secret>();
         foreach (var secret in secrets)
         {
-            if (await policyEngine.CanPerformAsync(userId, $"/secrets/{secret.Name}", "secrets:read"))
+            if (await policyEngine.CanPerformAsync(userContext, $"/secrets/{secret.Name}", "secrets:read"))
             {
                 allowedSecrets.Add(secret);
             }

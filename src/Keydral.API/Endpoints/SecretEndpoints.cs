@@ -85,7 +85,7 @@ public static class SecretEndpoints
         {
             // Get all secrets (we'll filter by permission)
             var secrets = await secretRepository.GetActiveSecretsAsync();
-            var allowedSecrets = await SearchEndpoints.FilterReadableSecretsAsync(secrets, userContext.Id, policyEngine);
+            var allowedSecrets = await SearchEndpoints.FilterReadableSecretsAsync(secrets, userContext, policyEngine);
             var response = SearchFilterService.Paginate(
                 allowedSecrets.Select(SearchFilterService.ToSecretListItem),
                 pageNumber,
@@ -153,7 +153,7 @@ public static class SecretEndpoints
                 searchRequest.UpdatedAfter,
                 searchRequest.UpdatedBefore,
                 searchRequest.CreatedBy);
-            var allowedSecrets = await SearchEndpoints.FilterReadableSecretsAsync(filteredSecretCandidates, userContext.Id, policyEngine);
+            var allowedSecrets = await SearchEndpoints.FilterReadableSecretsAsync(filteredSecretCandidates, userContext, policyEngine);
             var filteredSecrets = allowedSecrets.Select(SearchFilterService.ToSecretListItem);
 
             return TypedResults.Ok(SearchFilterService.Paginate(filteredSecrets, pageNumber, pageSize));
@@ -189,7 +189,7 @@ public static class SecretEndpoints
         {
             // Check RBAC policy
             var canRead = await policyEngine.CanPerformAsync(
-                userContext.Id,
+                userContext,
                 $"/secrets/{name}",
                 "secrets:read");
 
@@ -308,7 +308,7 @@ public static class SecretEndpoints
 
             // Check RBAC policy
             var canCreate = await policyEngine.CanPerformAsync(
-                userContext.Id,
+                userContext,
                 $"/secrets/{tempName}",
                 "secrets:write");
 
@@ -405,7 +405,7 @@ public static class SecretEndpoints
         try
         {
             var canUpdate = await policyEngine.CanPerformAsync(
-                userContext.Id,
+                userContext,
                 $"/secrets/{name}",
                 "secrets:write");
 
@@ -494,7 +494,7 @@ public static class SecretEndpoints
         try
         {
             var canDelete = await policyEngine.CanPerformAsync(
-                userContext.Id,
+                userContext,
                 $"/secrets/{name}",
                 "secrets:delete");
 
@@ -553,7 +553,7 @@ public static class SecretEndpoints
         try
         {
             var canRead = await policyEngine.CanPerformAsync(
-                userContext.Id,
+                userContext,
                 $"/secrets/{name}",
                 "secrets:read");
 
@@ -604,7 +604,7 @@ public static class SecretEndpoints
         try
         {
             var canUpdate = await policyEngine.CanPerformAsync(
-                userContext.Id,
+                userContext,
                 $"/secrets/{name}",
                 "secrets:write");
 
