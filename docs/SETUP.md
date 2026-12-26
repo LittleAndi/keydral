@@ -134,6 +134,15 @@ docker ps
 # Press Ctrl+C, then run 'dotnet run' again
 ```
 
+**PostgreSQL exits after an update ("there appears to be PostgreSQL data in"):**
+
+Aspire 17 runs PostgreSQL 18, which can't open a volume created by version 17. If you need the data, first export it with `pg_dump` from a `postgres:17.6` container that uses the old volume. Then delete the volume and start Aspire again:
+
+```bash
+# Deletes all local Keydral data. Use docker instead of podman if needed
+podman volume rm keydral-postgres-data
+```
+
 **Port conflicts:**
 
 ```bash
@@ -759,8 +768,9 @@ docker-compose down -v
 # Remove local database files
 rm -rf ./data/postgres
 
-# Clear application data
-rm -rf ~/.keydral/
+# Remove the CLI configuration. ~/.keydral also holds your master key:
+# without it, secrets you still have in a database can't be decrypted.
+rm ~/.keydral/config.json
 
 # Clean build artifacts
 dotnet clean
