@@ -75,7 +75,7 @@ public class LogoutCommand
         if (serverFailure is not null)
         {
             _console.MarkupLine(
-                $"[bold yellow]⚠ The session in Keycloak may still be active:[/] {Markup.Escape(serverFailure)}.");
+                $"[bold yellow]⚠ The session in Keycloak may still be active:[/] {ConsoleText.Escape(serverFailure)}.");
         }
 
         return localFailure is null ? 0 : 1;
@@ -84,7 +84,7 @@ public class LogoutCommand
     private void WriteLocalFailure(InvalidOperationException failure)
     {
         _console.MarkupLine(
-            $"[bold red]✗ Logout failed, and your login may still be stored on this computer.[/] {Markup.Escape(failure.Message)}");
+            $"[bold red]✗ Logout failed, and your login may still be stored on this computer.[/] {ConsoleText.Escape(failure.Message)}");
     }
 
     /// <summary>
@@ -96,6 +96,7 @@ public class LogoutCommand
         if (string.IsNullOrWhiteSpace(session.RefreshToken))
             return "no refresh token was stored, and the CLI needs one to end the session";
 
-        return await ServerSession.TryRevokeAsync(session, session.RefreshToken, _httpClient, _revocationTimeout);
+        return await ServerSession.TryRevokeAsync(
+            session, session.RefreshToken, _configManager.ConfigPath, _httpClient, _revocationTimeout);
     }
 }

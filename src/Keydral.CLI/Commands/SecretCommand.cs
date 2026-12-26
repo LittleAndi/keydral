@@ -13,9 +13,19 @@ public class SecretCommand
     private readonly ConfigManager _configManager;
     private readonly string _operation;
     private readonly string[] _args;
+    private readonly IAnsiConsole _console;
+    private readonly TextWriter _error;
 
     public SecretCommand(ConfigManager configManager, string operation, string[] args)
+        : this(configManager, operation, args, AnsiConsole.Console, Console.Error)
     {
+    }
+
+    internal SecretCommand(
+        ConfigManager configManager, string operation, string[] args, IAnsiConsole console, TextWriter error)
+    {
+        _console = console;
+        _error = error;
         _configManager = configManager;
         _operation = operation.ToLower();
         _args = args;
@@ -46,14 +56,14 @@ public class SecretCommand
                     await SearchSecretsAsync(client);
                     break;
                 default:
-                    AnsiConsole.MarkupLine($"[bold red]✗ Unknown operation:[/] {Markup.Escape(_operation)}");
+                    _console.MarkupLine($"[bold red]✗ Unknown operation:[/] {ConsoleText.Escape(_operation)}");
                     Environment.Exit(1);
                     break;
             }
         }
         catch (Exception ex)
         {
-            AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {Markup.Escape(ex.Message)}");
+            _console.MarkupLine($"[bold red]✗ Error:[/] {ConsoleText.Escape(ex.Message)}");
             Environment.Exit(1);
         }
     }
@@ -109,7 +119,7 @@ public class SecretCommand
     {
         if (_args.Length == 0)
         {
-            AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral secret get <name>");
+            _console.MarkupLine("[yellow]Usage:[/] keydral secret get <name>");
             Environment.Exit(1);
         }
 
@@ -118,7 +128,7 @@ public class SecretCommand
 
         if (secret == null)
         {
-            AnsiConsole.MarkupLine($"[bold red]✗ Secret not found:[/] {Markup.Escape(name)}");
+            _console.MarkupLine($"[bold red]✗ Secret not found:[/] {ConsoleText.Escape(name)}");
             Environment.Exit(1);
         }
 
@@ -130,10 +140,31 @@ public class SecretCommand
         }
         else
         {
-            AnsiConsole.MarkupLine($"[cyan]{Markup.Escape(secret.Name)}[/] (v{secret.Version})");
-            AnsiConsole.MarkupLine($"[bold]{Markup.Escape(secret.Value)}[/]");
+            _console.MarkupLine($"[cyan]{ConsoleText.Escape(secret.Name)}[/] (v{secret.Version})");
+            WriteValue(secret.Value);
             if (!string.IsNullOrEmpty(secret.Description))
-                AnsiConsole.MarkupLine($"[dim]{Markup.Escape(secret.Description)}[/]");
+                _console.MarkupLine($"[dim]{ConsoleText.Escape(secret.Description)}[/]");
+        }
+    }
+
+    /// <summary>
+    /// The value is written as it is. A markup line would break long values and change their line breaks.
+    /// </summary>
+    private void WriteValue(string value)
+    {
+        // On some build servers, the console supports formatting although the output is not a terminal.
+        var isTerminal = _console.Profile.Out.IsTerminal;
+        if (isTerminal)
+            _console.Write(new ControlCode("\x1b[1m")); // Bold, only written when the console supports it.
+        _console.Profile.Out.Writer.Write(value);
+        if (isTerminal)
+            _console.Write(new ControlCode("\x1b[0m"));
+        _console.Profile.Out.Writer.WriteLine();
+
+        if (isTerminal
+            && value.Replace("\r\n", "\n").Any(character => char.IsControl(character) && character is not ('\t' or '\n')))
+        {
+            _error.WriteLine("Warning: the value contains control characters.");
         }
     }
 
@@ -141,7 +172,7 @@ public class SecretCommand
     {
         if (_args.Length < 2)
         {
-            AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral secret set <name> <value> [[--description <desc>]]");
+            _console.MarkupLine("[yellow]Usage:[/] keydral secret set <name> <value> [[--description <desc>]]");
             Environment.Exit(1);
         }
 
@@ -159,53 +190,53 @@ public class SecretCommand
             }
         }
 
-        AnsiConsole.MarkupLine("[yellow]Storing secret...[/]");
+        _console.MarkupLine("[yellow]Storing secret...[/]");
 
         var result = await client.SetSecretAsync(name, value, description);
         if (result == null)
         {
-            AnsiConsole.MarkupLine($"[bold red]✗ Failed to store secret[/]");
+            _console.MarkupLine($"[bold red]✗ Failed to store secret[/]");
             Environment.Exit(1);
         }
 
-        AnsiConsole.MarkupLine($"[bold green]✓ Secret stored:[/] {Markup.Escape(result.Name)} (v{result.Version})");
+        _console.MarkupLine($"[bold green]✓ Secret stored:[/] {ConsoleText.Escape(result.Name)} (v{result.Version})");
     }
 
     private async Task DeleteSecretAsync(SecretsApiClient client)
     {
         if (_args.Length == 0)
         {
-            AnsiConsole.MarkupLine("[yellow]Usage:[/] keydral secret delete <name>");
+            _console.MarkupLine("[yellow]Usage:[/] keydral secret delete <name>");
             Environment.Exit(1);
         }
 
         var name = _args[0];
 
         // Confirm deletion
-        if (!AnsiConsole.Confirm($"Delete secret '[red]{Markup.Escape(name)}[/]'?", false))
+        if (!_console.Confirm($"Delete secret '[red]{ConsoleText.Escape(name)}[/]'?", false))
         {
-            AnsiConsole.MarkupLine("[dim]Cancelled[/]");
+            _console.MarkupLine("[dim]Cancelled[/]");
             return;
         }
 
         var success = await client.DeleteSecretAsync(name);
         if (!success)
         {
-            AnsiConsole.MarkupLine($"[bold red]✗ Failed to delete secret[/]");
+            _console.MarkupLine($"[bold red]✗ Failed to delete secret[/]");
             Environment.Exit(1);
         }
 
-        AnsiConsole.MarkupLine($"[bold green]✓ Secret deleted:[/] {Markup.Escape(name)}");
+        _console.MarkupLine($"[bold green]✓ Secret deleted:[/] {ConsoleText.Escape(name)}");
     }
 
     private async Task ListSecretsAsync(SecretsApiClient client)
     {
-        AnsiConsole.MarkupLine("[yellow]Fetching secrets...[/]");
+        _console.MarkupLine("[yellow]Fetching secrets...[/]");
 
         var secrets = await client.ListSecretsAsync();
         if (secrets.Count == 0)
         {
-            AnsiConsole.MarkupLine("[dim]No secrets found[/]");
+            _console.MarkupLine("[dim]No secrets found[/]");
             return;
         }
 
@@ -218,13 +249,13 @@ public class SecretCommand
         foreach (var secret in secrets)
         {
             table.AddRow(
-                Markup.Escape(secret.Name),
+                ConsoleText.Escape(secret.Name),
                 secret.Version.ToString(),
-                Markup.Escape(secret.CreatedBy ?? "-"),
+                ConsoleText.Escape(secret.CreatedBy ?? "-"),
                 secret.UpdatedAt.ToString("yyyy-MM-dd HH:mm:ss"));
         }
 
-        AnsiConsole.Write(table);
+        _console.Write(table);
     }
 
     private async Task SearchSecretsAsync(SecretsApiClient client)
@@ -241,7 +272,7 @@ public class SecretCommand
 
         if (result.Items.Count == 0)
         {
-            AnsiConsole.MarkupLine("[dim]No secrets found[/]");
+            _console.MarkupLine("[dim]No secrets found[/]");
             return;
         }
 
@@ -254,13 +285,13 @@ public class SecretCommand
         foreach (var secret in result.Items)
         {
             table.AddRow(
-                Markup.Escape(secret.Name),
+                ConsoleText.Escape(secret.Name),
                 secret.Version.ToString(),
-                Markup.Escape(secret.Tags ?? "-"),
+                ConsoleText.Escape(secret.Tags ?? "-"),
                 secret.UpdatedAt.ToString("yyyy-MM-dd HH:mm:ss"));
         }
 
-        AnsiConsole.Write(table);
+        _console.Write(table);
     }
 
     private static string ReadRequiredValue(string[] args, ref int index, string optionName)

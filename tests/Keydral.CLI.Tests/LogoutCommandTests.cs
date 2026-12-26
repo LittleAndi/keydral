@@ -69,7 +69,21 @@ public class LogoutCommandTests
 
         var result = await RunAsync(config, handler);
 
+        AssertLoggedOutWithWarning(config, result, "could not be reached at https://keycloak.example:");
+        Assert.Contains($"set keycloak_url in {config.ConfigPath}", result.Output);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithMarkupAndControlCharactersInSetting_ShowsPlainText()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn("https://keycloak.example/\x1b[2J[red]\x9b");
+        var handler = new RecordingHandler(_ => throw new HttpRequestException("no connection"));
+
+        var result = await RunAsync(config, handler);
+
         AssertLoggedOutWithWarning(config, result, "could not be reached");
+        Assert.Contains("at https://keycloak.example/[2J[red]:", result.Output, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -360,11 +374,7 @@ public class LogoutCommandTests
     {
         using var httpClient = new HttpClient(handler);
         using var writer = new StringWriter();
-        var console = AnsiConsole.Create(new AnsiConsoleSettings
-        {
-            Ansi = AnsiSupport.No,
-            Out = new AnsiConsoleOutput(writer)
-        });
+        var console = TestConsole.Create(writer);
         console.Profile.Width = 1000;
 
         var command = new LogoutCommand(

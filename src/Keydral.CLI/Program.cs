@@ -1,6 +1,7 @@
 ﻿using Spectre.Console;
 using Keydral.CLI.Config;
 using Keydral.CLI.Commands;
+using Keydral.CLI.Services;
 
 // Parse command-line arguments
 if (args.Length == 0)
@@ -20,7 +21,7 @@ try
     {
         case "login":
             var loginCmd = new LoginCommand(configManager);
-            await loginCmd.ExecuteAsync();
+            Environment.ExitCode = await loginCmd.ExecuteAsync();
             break;
 
         case "logout":
@@ -69,7 +70,7 @@ try
             break;
 
         default:
-            AnsiConsole.MarkupLine($"[bold red]✗ Unknown command:[/] {Markup.Escape(command)}");
+            AnsiConsole.MarkupLine($"[bold red]✗ Unknown command:[/] {ConsoleText.Escape(command)}");
             ShowHelp();
             Environment.Exit(1);
             break;
@@ -77,10 +78,10 @@ try
 }
 catch (Exception ex)
 {
-    AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {Markup.Escape(ex.Message)}");
+    AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {ConsoleText.Escape(ex.Message)}");
     if (Environment.GetEnvironmentVariable("KEYDRAL_DEBUG") == "1")
     {
-        AnsiConsole.WriteException(ex);
+        AnsiConsole.MarkupLine(ConsoleText.EscapeLines(ex.ToString()));
     }
     Environment.Exit(1);
 }
