@@ -369,6 +369,8 @@ Create a new RBAC policy. **Admin-only operation**.
 
 Update a policy. **Admin-only operation**. Fields that are omitted or `null` keep their stored value. The resulting policy must follow the same rules as a new one; otherwise the request returns `400 Bad Request` and nothing changes.
 
+There is one exception: `{"isEnabled": false}` disables any policy, even one with stored values that are no longer accepted. The request must not change another field. To enable the policy again, or to change it, correct it first.
+
 ---
 
 ### Policy Rules

@@ -38,7 +38,7 @@ public sealed class PolicyStartupCheck : BackgroundService
                 return;
 
             _logger.LogWarning(
-                "Invalid enabled policies: {InvalidCount}. An invalid Allow may grant nothing, and any other invalid policy may deny more than intended. Correct or delete them",
+                "Invalid enabled policies: {InvalidCount}. An invalid Allow may grant nothing, and any other invalid policy may deny more than intended. Correct, disable or delete them",
                 invalid.Count);
 
             foreach (var (id, name, errors) in invalid.Take(MaxListedPolicies))

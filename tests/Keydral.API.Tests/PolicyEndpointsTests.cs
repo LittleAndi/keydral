@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using Moq;
 using Keydral.API.Models;
 using Keydral.Storage.Entities;
@@ -156,6 +157,91 @@ public class PolicyEndpointsTests
         Assert.Equal(HttpStatusCode.BadRequest, unrelated.StatusCode);
         Assert.Equal(HttpStatusCode.OK, repair.StatusCode);
         Assert.Equal(("original", "Deny"), (stored.Description, stored.Effect));
+    }
+
+    private static Policy StoredInvalidPolicy(bool enabled)
+    {
+        var policy = StoredDeny();
+        policy.Principal = "team:a";
+        policy.Effect = "deny";
+        policy.IsEnabled = enabled;
+        return policy;
+    }
+
+    [Fact]
+    public async Task InvalidStoredPolicy_CanBeDisabledWithoutOtherChanges()
+    {
+        var partial = StoredInvalidPolicy(enabled: true);
+        var complete = StoredInvalidPolicy(enabled: true);
+        using var factory = CreateFactory(partial, complete);
+        using var client = CreateAdminClient(factory);
+
+        using var partialPut = await client.PutAsJsonAsync($"/api/policies/{partial.Id}", new { isEnabled = false });
+        using var completePut = await client.PutAsJsonAsync(
+            $"/api/policies/{complete.Id}",
+            new
+            {
+                name = complete.Name,
+                description = complete.Description,
+                principal = complete.Principal,
+                resourcePattern = complete.ResourcePattern,
+                effect = complete.Effect,
+                actions = complete.Actions,
+                isEnabled = false
+            });
+
+        Assert.Equal(HttpStatusCode.OK, partialPut.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, completePut.StatusCode);
+        Assert.Equal(("team:a", "deny", false), (partial.Principal, partial.Effect, partial.IsEnabled));
+        Assert.False(complete.IsEnabled);
+        factory.MockPolicyRepository.Verify(
+            repository => repository.UpdateAsync(It.IsAny<Policy>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    public static TheoryData<bool, string> UpdatesThatNeedAValidResult => new()
+    {
+        { false, """{"isEnabled": true}""" },
+        { true, """{"isEnabled": true}""" },
+        { false, """{"description": "changed"}""" },
+        { true, """{"isEnabled": false, "name": "changed"}""" },
+        { true, """{"isEnabled": false, "description": "changed"}""" },
+        { true, """{"isEnabled": false, "principal": "group:a"}""" },
+        { true, """{"isEnabled": false, "resourcePattern": "*"}""" },
+        { true, """{"isEnabled": false, "effect": "Deny"}""" },
+        { true, """{"isEnabled": false, "actions": "secrets:*"}""" }
+    };
+
+    [Theory]
+    [MemberData(nameof(UpdatesThatNeedAValidResult))]
+    public async Task InvalidStoredPolicy_CannotBeEnabledOrChangedWithoutCorrectingIt(bool enabled, string body)
+    {
+        var stored = StoredInvalidPolicy(enabled);
+        using var factory = CreateFactory(stored);
+        using var client = CreateAdminClient(factory);
+
+        using var response = await client.PutAsync(
+            $"/api/policies/{stored.Id}", new StringContent(body, Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(
+            ("deny-db", "original", "team:a", "deny", enabled),
+            (stored.Name, stored.Description, stored.Principal, stored.Effect, stored.IsEnabled));
+        VerifySaved(factory, Times.Never());
+    }
+
+    [Fact]
+    public async Task InvalidNewValue_IsRejectedWhenDisablingAValidPolicy()
+    {
+        var stored = StoredDeny();
+        using var factory = CreateFactory(stored);
+        using var client = CreateAdminClient(factory);
+
+        using var response = await client.PutAsJsonAsync(
+            $"/api/policies/{stored.Id}", new { isEnabled = false, principal = "team:a" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(("role:secret-reader", true), (stored.Principal, stored.IsEnabled));
+        VerifySaved(factory, Times.Never());
     }
 
     [Fact]

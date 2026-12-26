@@ -601,10 +601,13 @@ Policies now follow the [policy rules](api/README.md#policy-rules) for every sec
 
 | Stored value | Effect of the policy |
 |---|---|
-| Effect other than `Allow` or `Deny` (also `allow` and `deny`) | Denies |
+| Effect other than `Allow` or `Deny` (also `allow` and `deny`) | The policy is a Deny, also in the rows below |
 | Unsupported principal | An Allow grants nothing. A Deny applies to **everyone**, because its target is unknown |
-| Empty or unknown action | An Allow ignores it. A Deny covers **every** action |
-| Resource pattern that cannot match a secret, such as `/team-a/*` | Still matches nothing |
+| Empty action list, or an unknown action in it | An Allow grants only the known actions in the list. A Deny covers **every** action |
+| Empty resource pattern | An Allow grants nothing. A Deny covers **every** secret |
+| Other resource pattern that is no longer accepted | Used as it is. Patterns such as `/team-a/*` still match no secret |
+| Whitespace around the principal or resource pattern | An Allow with such a principal grants nothing, and such a pattern is used as it is. A Deny ignores the whitespace |
+| Empty name, or control characters in the name | No effect on access |
 
 A matching Deny always wins over an Allow. Check overlapping policies too: some users can lose access they had.
 
@@ -638,7 +641,7 @@ ORDER BY "Name";
 
 This query is slightly stricter than the API: it also lists partial action wildcards such as `secrets:r*`, which are valid. After the upgrade, the API logs the invalid enabled policies at startup (ID, name and reason, at most 50), as warnings that start with `Invalid policy`. If the database is unavailable at startup, it logs that it could not check.
 
-Correct or delete invalid policies with `/api/policies`. That needs the `secret-admin` role and does not depend on policies, so a Deny cannot lock administrators out of it.
+Correct, disable or delete invalid policies with `/api/policies`. That needs the `secret-admin` role and does not depend on policies, so a Deny cannot lock administrators out of it.
 
 ### Log Rotation
 

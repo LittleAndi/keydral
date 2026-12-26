@@ -180,7 +180,17 @@ public static class PolicyEndpoints
                 IsEnabled = request.IsEnabled ?? policy.IsEnabled
             };
 
-            var errors = PolicyValidator.Validate(updated);
+            // Disabling a policy without changing it is always possible, so that an invalid
+            // stored policy can be turned off before it is corrected.
+            var onlyDisables = !updated.IsEnabled
+                && updated.Name == policy.Name
+                && updated.Description == policy.Description
+                && updated.Principal == policy.Principal
+                && updated.ResourcePattern == policy.ResourcePattern
+                && updated.Effect == policy.Effect
+                && updated.Actions == policy.Actions;
+
+            var errors = onlyDisables ? [] : PolicyValidator.Validate(updated);
             if (errors.Count > 0)
                 return TypedResults.BadRequest(string.Join("; ", errors));
 
