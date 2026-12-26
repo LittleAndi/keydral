@@ -479,7 +479,7 @@ keydral secret list
 # Get secret
 keydral secret get db-password
 
-# Create secret
+# Create or update secret
 keydral secret set api-key "my-secret-value"
 
 # Log out

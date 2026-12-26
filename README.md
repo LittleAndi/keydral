@@ -26,7 +26,7 @@ Keydral enables teams to run a trusted secrets platform locally, in edge cluster
 ```bash
 keydral login
 
-keydral secret set db-password
+keydral secret set db-password 'super-secret'
 keydral secret get db-password
 
 keydral policy apply team-a.yaml

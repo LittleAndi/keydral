@@ -7,11 +7,13 @@ using Keydral.API.Authorization;
 using Keydral.API.Middleware;
 using Keydral.API.RateLimiting;
 using Keydral.API.Search;
+using Keydral.Core;
 using Keydral.Core.Authorization;
 using Keydral.Core.Authentication;
 using Keydral.Encryption;
 using Keydral.Storage.Entities;
 using Keydral.Storage.Repositories;
+using System.Diagnostics;
 using System.Globalization;
 
 namespace Keydral.API.Endpoints;
@@ -26,6 +28,8 @@ public static class SecretEndpoints
     private const string AccessDenied = "Access denied by RBAC policy";
     private const string SecretNotFound = "Secret not found";
     private const string EmptyValue = "Secret value cannot be empty";
+    private const string NameExists = "A secret with this name already exists. Nothing was saved.";
+    private const string NameOfDeletedSecret = "The name belongs to a deleted secret and cannot be used again. Nothing was saved.";
     private const string UnreadableValue = "The stored value cannot be decrypted";
     private const string RestoreUnavailable = "Restoring earlier versions is not supported yet. Nothing was changed.";
 
@@ -51,12 +55,12 @@ public static class SecretEndpoints
 
         group.MapPost("/", CreateSecret)
             .WithName("CreateSecret")
-            .WithDescription("Create a new secret")
+            .WithDescription("Create a new secret. An existing secret is never changed")
             .WithMetadata(new EndpointRateLimitPolicy(RateLimitingExtensions.PostSecretsPolicy));
 
         group.MapPut("/{name}", UpdateSecret)
             .WithName("UpdateSecret")
-            .WithDescription("Update an existing secret")
+            .WithDescription("Create a secret, or update it if it exists")
             .WithMetadata(new EndpointRateLimitPolicy(RateLimitingExtensions.PostSecretsPolicy));
 
         group.MapDelete("/{name}", DeleteSecret)
@@ -264,10 +268,10 @@ public static class SecretEndpoints
     }
 
     /// <summary>
-    /// Create a new secret.
+    /// Create a new secret with the name in the request body.
     /// </summary>
-    private static async Task<Results<Created<SecretResponse>, BadRequest<string>, ForbidHttpResult, UnauthorizedHttpResult>> CreateSecret(
-        CreateUpdateSecretRequest request,
+    private static async Task<Results<Created<SecretResponse>, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> CreateSecret(
+        CreateSecretRequest request,
         HttpContext context,
         ISecretRepository secretRepository,
         IEncryptionService encryptionService,
@@ -275,7 +279,7 @@ public static class SecretEndpoints
         AuditTrail auditTrail,
         ILogger<Program> logger)
     {
-        auditTrail.Begin("CREATE", ResourceType, resourceId: null);
+        auditTrail.Begin("CREATE", ResourceType, request.Name);
 
         var userContext = context.GetUserContext();
         if (userContext == null)
@@ -283,15 +287,9 @@ public static class SecretEndpoints
 
         try
         {
-            // For create, we need a 'name' from somewhere - this is simplified
-            // In practice, you might extract it from the request body or header
-            var tempName = request.Value.GetHashCode().ToString().Substring(0, 8);
-            auditTrail.SetResource(tempName);
-
-            // Check RBAC policy
             var canCreate = await policyEngine.CanPerformAsync(
                 userContext,
-                $"/secrets/{tempName}",
+                $"/secrets/{request.Name}",
                 "secrets:write");
 
             if (!canCreate)
@@ -300,62 +298,17 @@ public static class SecretEndpoints
                 return TypedResults.Forbid();
             }
 
-            // Validate input
-            if (string.IsNullOrWhiteSpace(request.Value))
+            var answer = await StoreNewSecretAsync(
+                request.Name, request, userContext, secretRepository, encryptionService, auditTrail);
+            return answer.Result switch
             {
-                auditTrail.FailureReason = EmptyValue;
-                return TypedResults.BadRequest(EmptyValue);
-            }
-
-            // Encrypt the secret
-            var secretId = Guid.NewGuid();
-            const int firstVersion = 1;
-            var encryptedSecret = await encryptionService.EncryptAsync(
-                request.Value, new EncryptionContext(secretId, tempName, firstVersion));
-
-            // Create database record
-            var secret = new Secret
-            {
-                Id = secretId,
-                Name = tempName,
-                Description = request.Description,
-                EncryptedValue = encryptedSecret.EncryptedData,
-                EncryptionKeyId = encryptedSecret.EncryptionKeyId,
-                InitializationVector = encryptedSecret.InitializationVector,
-                AuthenticationTag = encryptedSecret.AuthenticationTag,
-                EncryptedDataKey = encryptedSecret.EncryptedDataKey,
-                KeyInitializationVector = encryptedSecret.KeyInitializationVector,
-                KeyAuthenticationTag = encryptedSecret.KeyAuthenticationTag,
-                CurrentVersion = firstVersion,
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-                CreatedBy = userContext.Username,
-                Tags = request.Tags,
-                IsDeleted = false
+                Created<SecretResponse> created => created,
+                BadRequest<string> invalid => invalid,
+                Conflict<string> conflict => conflict,
+                _ => throw new UnreachableException()
             };
-
-            await auditTrail.SaveChangeAsync(
-                StatusCodes.Status201Created,
-                entry => secretRepository.AddWithAuditAsync(secret, entry),
-                secret.Id);
-
-            var response = new SecretResponse
-            {
-                Id = secret.Id,
-                Name = secret.Name,
-                Description = secret.Description,
-                Value = request.Value,
-                Version = secret.CurrentVersion,
-                CreatedAt = secret.CreatedAt,
-                UpdatedAt = secret.UpdatedAt,
-                CreatedBy = secret.CreatedBy,
-                IsDeleted = secret.IsDeleted,
-                Tags = secret.Tags
-            };
-
-            return TypedResults.Created($"/api/secrets/{secret.Name}", response);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not AuditUnavailableException)
         {
             logger.LogError(ex, "Error creating secret");
             await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to create secret");
@@ -364,9 +317,96 @@ public static class SecretEndpoints
     }
 
     /// <summary>
-    /// Update an existing secret.
+    /// Check and store a new secret. The caller has already checked that the user may write a secret with this
+    /// name, so the answers may tell whether the name is in use.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, NotFound, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdateSecret(
+    private static async Task<Results<Created<SecretResponse>, BadRequest<string>, Conflict<string>>> StoreNewSecretAsync(
+        string name,
+        CreateUpdateSecretRequest request,
+        UserContext userContext,
+        ISecretRepository secretRepository,
+        IEncryptionService encryptionService,
+        AuditTrail auditTrail)
+    {
+        var problem = SecretName.GetError(name)
+            ?? (string.IsNullOrWhiteSpace(request.Value) ? EmptyValue : null);
+        if (problem != null)
+        {
+            auditTrail.FailureReason = problem;
+            return TypedResults.BadRequest(problem);
+        }
+
+        var conflict = await secretRepository.SecretNameExistsAsync(name) ? NameExists
+            : await secretRepository.IsNameOfDeletedSecretAsync(name) ? NameOfDeletedSecret
+            : null;
+        if (conflict != null)
+        {
+            auditTrail.FailureReason = conflict;
+            return TypedResults.Conflict(conflict);
+        }
+
+        // Encrypt the secret
+        var secretId = Guid.NewGuid();
+        const int firstVersion = 1;
+        var encryptedSecret = await encryptionService.EncryptAsync(
+            request.Value, new EncryptionContext(secretId, name, firstVersion));
+
+        // Create database record
+        var secret = new Secret
+        {
+            Id = secretId,
+            Name = name,
+            Description = request.Description,
+            EncryptedValue = encryptedSecret.EncryptedData,
+            EncryptionKeyId = encryptedSecret.EncryptionKeyId,
+            InitializationVector = encryptedSecret.InitializationVector,
+            AuthenticationTag = encryptedSecret.AuthenticationTag,
+            EncryptedDataKey = encryptedSecret.EncryptedDataKey,
+            KeyInitializationVector = encryptedSecret.KeyInitializationVector,
+            KeyAuthenticationTag = encryptedSecret.KeyAuthenticationTag,
+            CurrentVersion = firstVersion,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow,
+            CreatedBy = userContext.Username,
+            Tags = request.Tags,
+            IsDeleted = false
+        };
+
+        try
+        {
+            await auditTrail.SaveChangeAsync(
+                StatusCodes.Status201Created,
+                entry => secretRepository.AddWithAuditAsync(secret, entry),
+                secret.Id);
+        }
+        catch (SecretNameTakenException)
+        {
+            // Another request created the secret after the check above. Its value must not be overwritten.
+            await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, NameExists);
+            return TypedResults.Conflict(NameExists);
+        }
+
+        var response = new SecretResponse
+        {
+            Id = secret.Id,
+            Name = secret.Name,
+            Description = secret.Description,
+            Value = request.Value,
+            Version = secret.CurrentVersion,
+            CreatedAt = secret.CreatedAt,
+            UpdatedAt = secret.UpdatedAt,
+            CreatedBy = secret.CreatedBy,
+            IsDeleted = secret.IsDeleted,
+            Tags = secret.Tags
+        };
+
+        return TypedResults.Created($"/api/secrets/{secret.Name}", response);
+    }
+
+    /// <summary>
+    /// Update a secret, or create it if it does not exist.
+    /// </summary>
+    private static async Task<Results<Ok<SecretResponse>, Created<SecretResponse>, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdateSecret(
         string name,
         CreateUpdateSecretRequest request,
         HttpContext context,
@@ -398,8 +438,16 @@ public static class SecretEndpoints
             var secret = await FindSecretAsync(secretRepository, name);
             if (secret == null || secret.IsDeleted)
             {
-                auditTrail.FailureReason = SecretNotFound;
-                return TypedResults.NotFound();
+                auditTrail.Begin("CREATE", ResourceType, name);
+                var answer = await StoreNewSecretAsync(
+                    name, request, userContext, secretRepository, encryptionService, auditTrail);
+                return answer.Result switch
+                {
+                    Created<SecretResponse> created => created,
+                    BadRequest<string> invalid => invalid,
+                    Conflict<string> conflict => conflict,
+                    _ => throw new UnreachableException()
+                };
             }
 
             if (string.IsNullOrWhiteSpace(request.Value))
@@ -452,7 +500,7 @@ public static class SecretEndpoints
             await auditTrail.RecordFailedChangeAsync(StatusCodes.Status409Conflict, AuditTrail.ConcurrentChange);
             return TypedResults.Conflict(AuditTrail.ConcurrentChange);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not AuditUnavailableException)
         {
             logger.LogError(ex, "Error updating secret {Name}", name);
             await auditTrail.RecordFailedChangeAsync(StatusCodes.Status400BadRequest, "Failed to update secret");

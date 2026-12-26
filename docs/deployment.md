@@ -952,8 +952,7 @@ dotnet run --launch-profile https
 
 ```bash
 cd src/Keydral.CLI
-dotnet run -- secret set my-secret
-# Interactive prompts for secret value
+dotnet run -- secret set my-secret 'my-value'
 ```
 
 ---

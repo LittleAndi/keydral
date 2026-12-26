@@ -22,7 +22,7 @@ namespace Keydral.API.Tests;
 /// </summary>
 public abstract class StoredSecretTests
 {
-    private static readonly Guid MasterKey = MasterKeyId.Derive(Enumerable.Range(0, 32).Select(value => (byte)value).ToArray());
+    protected static readonly Guid MasterKey = MasterKeyId.Derive(Enumerable.Range(0, 32).Select(value => (byte)value).ToArray());
 
     /// <summary>
     /// Create the API with a database that has all tables, but no secrets and no registered master key.
@@ -176,7 +176,7 @@ public abstract class StoredSecretTests
         using var client = CreateWriter(factory);
         await RejectSuccessEntriesAsync(factory);
 
-        var (status, _) = await DatabaseApiFactory.SendAsync(client, "POST", "/api/secrets", new { value = NewValue("rejected") });
+        var (status, _) = await DatabaseApiFactory.SendAsync(client, "POST", "/api/secrets", new { name = "db-password", value = NewValue("rejected") });
         var entry = Assert.Single(await factory.GetEntriesAsync());
         await using var context = factory.CreateContext();
 
@@ -184,6 +184,63 @@ public abstract class StoredSecretTests
         Assert.Equal(("CREATE", "FAILED"), (entry.Action, entry.Result));
         Assert.False(await context.Secrets.AnyAsync());
         Assert.False(await context.EncryptionKeys.AnyAsync());
+    }
+
+    public virtual async Task SecretsCanBeCreatedWithAChosenName()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+
+        var (posted, postBody) = await DatabaseApiFactory.SendAsync(
+            client, "POST", "/api/secrets", new { name = "db-password", value = "plaintext one", description = "text", tags = "a,b" });
+        var (put, putBody) = await DatabaseApiFactory.SendAsync(client, "PUT", "/api/secrets/Api.Key_2", new { value = "plaintext two" });
+        var (updated, _) = await DatabaseApiFactory.SendAsync(client, "PUT", "/api/secrets/Api.Key_2", new { value = "plaintext three" });
+        var entries = await factory.GetEntriesAsync();
+
+        Assert.Equal((HttpStatusCode.Created, HttpStatusCode.Created, HttpStatusCode.OK), (posted, put, updated));
+        Assert.Equal(("db-password", "text", "a,b", 1), Describe(postBody));
+        Assert.Equal(("Api.Key_2", null, null, 1), Describe(putBody));
+        Assert.Equal(("plaintext one", 1), await ReadAsync(client, "db-password"));
+        Assert.Equal(("plaintext three", 2), await ReadAsync(client, "Api.Key_2"));
+        Assert.Equal(
+            ["CREATE db-password SUCCESS", "CREATE Api.Key_2 SUCCESS", "UPDATE Api.Key_2 SUCCESS"],
+            entries.Select(entry => $"{entry.Action} {entry.ResourceId} {entry.Result}"));
+
+        static (string?, string?, string?, int) Describe(string body)
+        {
+            var secret = JsonDocument.Parse(body).RootElement;
+            return (
+                secret.GetProperty("name").GetString(),
+                secret.GetProperty("description").GetString(),
+                secret.GetProperty("tags").GetString(),
+                secret.GetProperty("version").GetInt32());
+        }
+    }
+
+    public virtual async Task CreatingNeverChangesAnExistingOrDeletedSecret()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var name = await CreateAsync(client, "plaintext original");
+
+        var (existing, existingBody) = await DatabaseApiFactory.SendAsync(
+            client, "POST", "/api/secrets", new { name, value = "plaintext other" });
+        Assert.Equal(("plaintext original", 1), await ReadAsync(client, name));
+
+        await DatabaseApiFactory.SendAsync(client, "DELETE", $"/api/secrets/{name}");
+        var before = await GetSecretAsync(factory, name);
+        var (postDeleted, postBody) = await DatabaseApiFactory.SendAsync(
+            client, "POST", "/api/secrets", new { name, value = "plaintext other" });
+        var (putDeleted, putBody) = await DatabaseApiFactory.SendAsync(
+            client, "PUT", $"/api/secrets/{name}", new { value = "plaintext other" });
+        var after = await GetSecretAsync(factory, name);
+
+        Assert.Equal(
+            (HttpStatusCode.Conflict, HttpStatusCode.Conflict, HttpStatusCode.Conflict), (existing, postDeleted, putDeleted));
+        Assert.Contains("already exists", existingBody);
+        Assert.Contains("belongs to a deleted secret", postBody);
+        Assert.Equal(postBody, putBody);
+        Assert.Equal((before.EncryptedValue, before.UpdatedAt, true), (after.EncryptedValue, after.UpdatedAt, after.IsDeleted));
     }
 
     protected static HttpClient CreateWriter(WebApplicationFactory<Program> factory)
@@ -194,18 +251,18 @@ public abstract class StoredSecretTests
         return client;
     }
 
-    /// <summary>
-    /// The API names a new secret after the hash of its value, which must have at least 8 characters.
-    /// </summary>
-    protected static string NewValue(string text) => Enumerable.Range(0, 100)
-        .Select(number => $"plaintext {text} {number}")
-        .First(value => value.GetHashCode().ToString().Length >= 8);
+    protected static string NewValue(string text) => $"plaintext {text}";
 
+    /// <summary>
+    /// Create a secret with a name that no other secret has.
+    /// </summary>
     protected static async Task<string> CreateAsync(HttpClient client, string value)
     {
-        var (status, body) = await DatabaseApiFactory.SendAsync(client, "POST", "/api/secrets", new { value });
+        var name = $"secret-{Guid.NewGuid():N}";
+        var (status, body) = await DatabaseApiFactory.SendAsync(client, "POST", "/api/secrets", new { name, value });
         Assert.Equal(HttpStatusCode.Created, status);
-        return JsonDocument.Parse(body).RootElement.GetProperty("name").GetString()!;
+        Assert.Equal(name, JsonDocument.Parse(body).RootElement.GetProperty("name").GetString());
+        return name;
     }
 
     protected static async Task<(string? Value, int Version)> ReadAsync(HttpClient client, string name)
@@ -238,7 +295,7 @@ public abstract class StoredSecretTests
     }
 
     /// <summary>
-    /// Store a secret with a chosen name, which the API cannot do yet.
+    /// Store a secret with any name, also one that the API does not accept for new secrets.
     /// </summary>
     protected static async Task StoreAsync(DatabaseApiFactory factory, string name, string value)
     {
@@ -304,6 +361,12 @@ public class SqliteStoredSecretTests : StoredSecretTests
         ((SqliteApiFactory)factory).RejectAsync("INSERT ON AuditLogs", "NEW.Result = 'SUCCESS'");
 
     [Fact]
+    public override Task SecretsCanBeCreatedWithAChosenName() => base.SecretsCanBeCreatedWithAChosenName();
+
+    [Fact]
+    public override Task CreatingNeverChangesAnExistingOrDeletedSecret() => base.CreatingNeverChangesAnExistingOrDeletedSecret();
+
+    [Fact]
     public override Task SecretsCanBeCreatedReadUpdatedAndDeleted() => base.SecretsCanBeCreatedReadUpdatedAndDeleted();
 
     [Fact]
@@ -350,6 +413,12 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
     }
 
     [PostgreSqlFact]
+    public override Task SecretsCanBeCreatedWithAChosenName() => base.SecretsCanBeCreatedWithAChosenName();
+
+    [PostgreSqlFact]
+    public override Task CreatingNeverChangesAnExistingOrDeletedSecret() => base.CreatingNeverChangesAnExistingOrDeletedSecret();
+
+    [PostgreSqlFact]
     public override Task SecretsCanBeCreatedReadUpdatedAndDeleted() => base.SecretsCanBeCreatedReadUpdatedAndDeleted();
 
     [PostgreSqlFact]
@@ -389,7 +458,7 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
         var (updated, _) = await DatabaseApiFactory.SendAsync(client, "PUT", "/api/secrets/DB-password", new { value = "changed" });
 
         Assert.True(await check.Secrets.AnyAsync(secret => secret.Name == "DB-password"));
-        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.NotFound), (read, updated));
+        Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.Conflict), (read, updated));
         Assert.Equal(("plaintext", 1), await ReadAsync(client, "db-password"));
     }
 
@@ -411,6 +480,39 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
         await using var context = factory.CreateContext();
         Assert.Equal(1, await context.EncryptionKeys.CountAsync());
         Assert.Equal(creates, (await factory.GetEntriesAsync()).Count(entry => entry is { Action: "CREATE", Result: "SUCCESS" }));
+    }
+
+    [PostgreSqlFact]
+    public async Task OverlappingCreatesWithTheSameNameSaveOneValue()
+    {
+        string[][] pairs = [["POST", "POST"], ["PUT", "PUT"], ["POST", "PUT"]];
+        foreach (var methods in pairs)
+        {
+            await using var factory = await CreateFactoryAsync(new CommandBarrier("INSERT INTO \"Secrets\"", 2));
+            using var client = CreateWriter(factory);
+            var values = new[] { NewValue("left"), NewValue("right") };
+            await using (var context = factory.CreateContext())
+            {
+                // Otherwise one request waits for the other when both register the key.
+                context.EncryptionKeys.Add(new EncryptionKey { Id = MasterKey, KeyId = MasterKey.ToString() });
+                await context.SaveChangesAsync();
+            }
+
+            var answers = await Task.WhenAll(methods.Select((method, index) => DatabaseApiFactory.SendAsync(
+                client,
+                method,
+                method == "POST" ? "/api/secrets" : "/api/secrets/db-password",
+                new { name = "db-password", value = values[index] })));
+            var saved = Array.FindIndex(answers, answer => answer.Status == HttpStatusCode.Created);
+            var entries = await factory.GetEntriesAsync();
+
+            Assert.Equal([HttpStatusCode.Created, HttpStatusCode.Conflict], answers.Select(answer => answer.Status).Order());
+            Assert.Contains("already exists", answers[1 - saved].Body);
+            Assert.Equal((values[saved], 1), await ReadAsync(client, "db-password"));
+            Assert.Equal(
+                ["CREATE FAILED 409", "CREATE SUCCESS 201"],
+                entries.Select(entry => $"{entry.Action} {entry.Result} {entry.StatusCode}").Order());
+        }
     }
 
     [PostgreSqlFact]

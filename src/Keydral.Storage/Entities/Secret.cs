@@ -12,8 +12,8 @@ public class Secret
     public Guid Id { get; set; } = Guid.NewGuid();
 
     /// <summary>
-    /// Human-readable name/path of the secret (e.g., "db-password", "team-a/api-key").
-    /// Must be unique. The encrypted value is tied to the name, so changing the name requires encrypting
+    /// Human-readable name of the secret (e.g., "db-password", "team-a.api-key").
+    /// Must be unique, also among deleted secrets. The encrypted value is tied to the name, so changing the name requires encrypting
     /// the value again.
     /// </summary>
     public string Name { get; set; } = string.Empty;

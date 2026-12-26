@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Keydral.Storage.Entities;
+using Npgsql;
 
 namespace Keydral.Storage.Repositories;
 
@@ -12,6 +13,8 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     // Without an explicit escape character Npgsql emits ESCAPE '', which disables backslash escaping.
     private const string LikeEscape = @"\";
 
+    private const string NameIndex = "IX_Secrets_Name";
+
     /// <summary>
     /// Constructor.
     /// </summary>
@@ -22,11 +25,25 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     /// <summary>
     /// Add a new secret together with its audit entry, and register its master key if necessary.
     /// </summary>
-    public override Task<Secret> AddWithAuditAsync(Secret entity, AuditLog auditLog, CancellationToken cancellationToken = default) =>
-        SaveWithMasterKeyAsync(
-            entity.EncryptionKeyId,
-            () => base.AddWithAuditAsync(entity, auditLog, cancellationToken),
-            cancellationToken);
+    /// <exception cref="SecretNameTakenException">Another secret has the name. Nothing was saved.</exception>
+    public override async Task<Secret> AddWithAuditAsync(Secret entity, AuditLog auditLog, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await SaveWithMasterKeyAsync(
+                entity.EncryptionKeyId,
+                () => base.AddWithAuditAsync(entity, auditLog, cancellationToken),
+                cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+        {
+            SqlState: PostgresErrorCodes.UniqueViolation,
+            ConstraintName: NameIndex
+        })
+        {
+            throw new SecretNameTakenException(ex);
+        }
+    }
 
     /// <summary>
     /// Update a secret together with its audit entry, and register the master key of a new value if necessary.
@@ -217,6 +234,15 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     {
         return await Context.Secrets
             .AnyAsync(s => s.Name == name && !s.IsDeleted, cancellationToken);
+    }
+
+    /// <summary>
+    /// Check if a soft-deleted secret has this name. Its name stays in use.
+    /// </summary>
+    public async Task<bool> IsNameOfDeletedSecretAsync(string name, CancellationToken cancellationToken = default)
+    {
+        return await Context.Secrets
+            .AnyAsync(s => s.Name == name && s.IsDeleted, cancellationToken);
     }
 
     /// <summary>
