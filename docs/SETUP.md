@@ -41,7 +41,7 @@ There are three supported approaches:
    export Encryption__MasterKeyFilePath="$HOME/.keydral/master.key"
    ```
 
-   PowerShell 7:
+   PowerShell 7 on Windows:
 
    ```powershell
    New-Item -ItemType Directory -Force "$HOME/.keydral" | Out-Null
@@ -659,8 +659,9 @@ podman-compose -f .devcontainer/podman-compose.devcontainer.yml down -v
 # Check that token is from same realm (master)
 
 # Clear local token cache
-rm ~/.keydral/config.json  # Unix/Mac
-del %APPDATA%\.keydral\config.json  # Windows
+rm ~/.config/keydral/config.json  # Linux
+rm ~/"Library/Application Support/keydral/config.json"  # macOS
+del %APPDATA%\keydral\config.json  # Windows
 ```
 
 ### Issue: Database migration fails
@@ -768,9 +769,13 @@ docker-compose down -v
 # Remove local database files
 rm -rf ./data/postgres
 
-# Remove the CLI configuration. ~/.keydral also holds your master key:
-# without it, secrets you still have in a database can't be decrypted.
-rm ~/.keydral/config.json
+# Remove the CLI configuration, which holds your login tokens
+rm ~/.config/keydral/config.json  # Linux
+rm ~/"Library/Application Support/keydral/config.json"  # macOS
+del %APPDATA%\keydral\config.json  # Windows
+
+# Your master key is in ~/.keydral. Delete it only when you no longer need
+# any secret encrypted with it.
 
 # Clean build artifacts
 dotnet clean
