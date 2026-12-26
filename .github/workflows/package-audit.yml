@@ -18,12 +18,12 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
 
@@ -36,6 +36,20 @@ jobs:
             echo "::error::Not in Keydral.sln, so not scanned: $missing"
             exit 1
           fi
+
+      # A closer Directory.Build.targets, or ImportDirectoryBuildTargets=false, would leave a project unchecked.
+      - name: Check that every project uses the audit settings
+        shell: bash
+        run: |
+          failed=0
+          while read -r project; do
+            settings=$(dotnet msbuild "$project" -p:PackageAudit=true -getProperty:WarningsAsErrors)
+            if [[ "$settings" != *"NU1900;NU1901;NU1902;NU1903;NU1904;NU1905"* ]]; then
+              echo "::error::$project doesn't use Directory.Build.targets in the repository root"
+              failed=1
+            fi
+          done < <(git ls-files '*.csproj')
+          exit $failed
 
       - name: Check packages for known vulnerabilities
         run: dotnet restore Keydral.sln --force --no-http-cache -p:PackageAudit=true

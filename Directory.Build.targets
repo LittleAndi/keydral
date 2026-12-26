@@ -10,7 +10,8 @@
   <!--
     dotnet restore -p:PackageAudit=true fails on vulnerable packages (NU1901 to NU1904) and on missing
     vulnerability data (NU1900, NU1905). Other restores only warn, so a new advisory doesn't stop local work.
-    This file is read after the project files, so a project can't turn the check off.
+    This file is read after the project files, so their audit settings don't matter. The Package Audit workflow
+    checks that every project uses it.
   -->
   <PropertyGroup Condition="'$(PackageAudit)' == 'true'">
     <NuGetAudit>true</NuGetAudit>
@@ -24,7 +25,7 @@
   <Target Name="CheckAuditExceptions" BeforeTargets="CollectNuGetAuditSuppressions">
     <ItemGroup>
       <_AuditExceptionWithoutAdvisory Include="@(NuGetAuditSuppress)" Condition="!$([System.String]::Copy('%(Identity)').StartsWith('https://github.com/advisories/GHSA-'))" />
-      <_AuditExceptionWithoutReason Include="@(NuGetAuditSuppress)" Condition="'%(NuGetAuditSuppress.Reason)' == ''" />
+      <_AuditExceptionWithoutReason Include="@(NuGetAuditSuppress)" Condition="$([System.String]::IsNullOrWhiteSpace(`%(NuGetAuditSuppress.Reason)`))" />
       <_PackageWithHiddenAudit Include="@(PackageReference)" Condition="$([System.String]::Copy('%(PackageReference.NoWarn)').ToUpperInvariant().Contains('NU190'))" />
     </ItemGroup>
     <Error Condition="'@(_AuditExceptionWithoutAdvisory)' != ''"

@@ -253,7 +253,7 @@ CreatedAt = DateTime.UtcNow
 
 ### Vulnerable Packages
 
-The `Package Audit` workflow fails when a direct or transitive package has a known vulnerability, or when the vulnerability data can't be read. It runs on pull requests, on pushes to `main` and every Monday. Run the same check locally:
+The `Package Audit` workflow fails when a direct or transitive package has a known vulnerability, or when the vulnerability data can't be read. It runs on pull requests, on pushes to `main` and every Monday. GitHub turns off the weekly run after 60 days without activity in the repository; turn it on again under Actions. Run the same check locally:
 
 ```bash
 dotnet restore --force --no-http-cache -p:PackageAudit=true
