@@ -274,6 +274,21 @@ public sealed class PostgreSqlMigrateCommandTests : IAsyncLifetime
         Assert.Contains("Database:ApiUser must be another user", sameOutput);
     }
 
+    [PostgreSqlFact]
+    public async Task ApiUserThatCanCreateTablesIsReported()
+    {
+        await CreateDatabaseAsync();
+        await CreateApiUserAsync();
+
+        var (_, output) = await MigrateCommandTests.RunAsync(Owner, _name);
+        await ExecuteAsync(Owner, $"GRANT CREATE ON SCHEMA public TO {_name}");
+        var (_, reported) = await MigrateCommandTests.RunAsync(Owner, _name);
+
+        Assert.Contains("but not change the schema", output);
+        Assert.Contains("but also create tables", reported);
+        Assert.DoesNotContain("but not change the schema", reported);
+    }
+
     private static NpgsqlConnectionStringBuilder Connection(string? database = null)
     {
         var connection = new NpgsqlConnectionStringBuilder(PostgreSqlApiFactory.ServerConnection) { Pooling = false };

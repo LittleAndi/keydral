@@ -63,10 +63,11 @@ internal static class MigrateCommand
             }
             else
             {
-                if (apiUser == target.Username)
-                    throw new InvalidOperationException("Database:ApiUser must be another user than the one that runs the migrations.");
                 await SetPermissionsAsync(context, apiUser);
-                logger.Information("{ApiUser} can use the tables, but not change the schema", apiUser);
+                if (await QueryAsync(context, "SELECT has_schema_privilege(@user, 'public', 'CREATE')", apiUser) is true)
+                    logger.Warning("{ApiUser} can use the tables, but also create tables. See scripts/create-api-user.sql", apiUser);
+                else
+                    logger.Information("{ApiUser} can use the tables, but not change the schema", apiUser);
             }
 
             logger.Information("The database is up to date");
@@ -102,6 +103,10 @@ internal static class MigrateCommand
     /// </summary>
     private static async Task SetPermissionsAsync(ApplicationDbContext context, string apiUser)
     {
+        // The connection string doesn't always name the user.
+        if (await QueryAsync(context, "SELECT current_user = @user", apiUser) is true)
+            throw new InvalidOperationException("Database:ApiUser must be another user than the one that runs the migrations.");
+
         var sql = context.GetService<ISqlGenerationHelper>();
         var user = sql.DelimitIdentifier(apiUser);
         var statements = context.Model.GetEntityTypes()
@@ -118,5 +123,13 @@ internal static class MigrateCommand
         await using var command = context.Database.GetDbConnection().CreateCommand();
         command.CommandText = string.Concat(statements);
         await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task<object?> QueryAsync(ApplicationDbContext context, string sql, string user)
+    {
+        await using var command = context.Database.GetDbConnection().CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.Add(new NpgsqlParameter("user", user));
+        return await command.ExecuteScalarAsync();
     }
 }
