@@ -1,5 +1,6 @@
 using Keydral.API.Authentication;
 using Keydral.API.Authorization;
+using Keydral.API.Commands;
 using Keydral.API.Middleware;
 using Keydral.API.Endpoints;
 using Keydral.API.Auditing;
@@ -33,6 +34,22 @@ Log.Logger = new LoggerConfiguration()
     .CreateLogger();
 
 var builder = WebApplication.CreateBuilder(args);
+
+// ConnectionStrings__keydral is injected by Aspire; Database:ConnectionString is the fallback for standalone runs
+string? GetConnectionString() => builder.Configuration.GetConnectionString("keydral")
+    ?? builder.Configuration["Database:ConnectionString"];
+
+// Commands start with a word; settings start with - or /, or contain =
+if (args is [var command, ..] && !command.StartsWith('-') && !command.StartsWith('/') && !command.Contains('='))
+{
+    var exitCode = 1;
+    if (args is [MigrateCommand.Name])
+        exitCode = await MigrateCommand.RunAsync(GetConnectionString(), builder.Configuration["Database:ApiUser"], Log.Logger);
+    else
+        Log.Error("Unknown command: {Command}. The only command is {Migrate}, without arguments", string.Join(' ', args), MigrateCommand.Name);
+    await Log.CloseAndFlushAsync();
+    return exitCode;
+}
 
 // Register health checks
 builder.Services.AddHealthChecks()
@@ -71,11 +88,7 @@ builder.Host.UseSerilog();
 builder.Services.AddEndpointsApiExplorer();
 
 // Add database context and repositories
-// ConnectionStrings__keydral is injected by Aspire; Database:ConnectionString is the fallback for standalone runs
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseNpgsql(
-        builder.Configuration.GetConnectionString("keydral")
-        ?? builder.Configuration["Database:ConnectionString"]));
+builder.Services.AddDbContext<ApplicationDbContext>(options => options.UseNpgsql(GetConnectionString()));
 builder.Services.AddScoped<ISecretRepository, SecretRepository>();
 builder.Services.AddScoped<IPolicyRepository, PolicyRepository>();
 builder.Services.AddScoped<IAuditLogRepository, AuditLogRepository>();
@@ -102,7 +115,8 @@ builder.Services.AddOpenApi();
 
 var app = builder.Build();
 
-// Run EF Core migrations automatically in Development (covers Aspire-orchestrated runs)
+// Run EF Core migrations automatically in Development (covers Aspire-orchestrated runs).
+// Other environments run the migrate command before the API starts.
 if (app.Environment.IsDevelopment())
 {
     using var scope = app.Services.CreateScope();
@@ -168,6 +182,7 @@ app.MapAuditLogEndpoints();
 app.MapSearchEndpoints();
 
 await (app.RunAsync() ?? Task.CompletedTask);
+return 0;
 
 public partial class Program { }
 
