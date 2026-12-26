@@ -63,13 +63,14 @@ var filtered = logs.Where(a => a.Actor == actor).ToList();
 
 When building a regex pattern from a user-supplied or config-supplied string, **always call `Regex.Escape()` first**, then apply wildcard substitutions.
 
-`PolicyRepository.MatchesResourcePattern` is the canonical reference implementation:
+`ResourcePattern.Compile` in `src/Keydral.Core/Authorization` is the canonical reference implementation:
 
 ```csharp
 // ✅ Correct
 var regexPattern = Regex.Escape(pattern)
     .Replace(@"\*\*", ".*")
     .Replace(@"\*", "[^/]*");
+var regex = new Regex($@"\A{regexPattern}\z", RegexOptions.NonBacktracking | RegexOptions.Singleline);
 
 // ❌ Wrong — raw special chars like +, ?, (, [ will be interpreted as regex metacharacters
 var regexPattern = pattern

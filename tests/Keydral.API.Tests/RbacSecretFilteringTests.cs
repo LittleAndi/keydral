@@ -1,5 +1,6 @@
 using Moq;
 using Keydral.API.Endpoints;
+using Keydral.Core.Authentication;
 using Keydral.Core.Authorization;
 using Keydral.Storage.Entities;
 using Keydral.Storage.Repositories;
@@ -14,62 +15,21 @@ namespace Keydral.API.Tests;
 public class RbacSecretFilteringTests
 {
     /// <summary>
-    /// The policy engine queries the scoped EF Core DbContext, which throws if two operations
-    /// run concurrently. This repository fake detects overlapping calls the same way the
-    /// DbContext would, so filtering secrets with parallel policy checks (e.g. Task.WhenAll)
-    /// fails this test.
+    /// One query for all secrets keeps the list fast and applies the same policies to every
+    /// secret. It also rules out concurrent queries, which the scoped DbContext does not support.
     /// </summary>
-    private sealed class ConcurrencyDetectingPolicyRepository
-    {
-        private int _activeCalls;
-
-        public Mock<IPolicyRepository> Mock { get; } = new();
-
-        public ConcurrencyDetectingPolicyRepository()
-        {
-            Mock.Setup(repository => repository.GetApplicablePoliciesAsync(
-                    It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-                .Returns(async (string _, string resource, CancellationToken _) =>
-                {
-                    if (Interlocked.Increment(ref _activeCalls) > 1)
-                    {
-                        throw new InvalidOperationException(
-                            "A second operation was started on the policy repository before the previous one completed. " +
-                            "Policy checks must not run concurrently — the real repository uses a DbContext, which is not thread-safe.");
-                    }
-
-                    try
-                    {
-                        // Keep the call pending long enough for a concurrent caller to overlap.
-                        await Task.Delay(10);
-
-                        return resource.StartsWith("/secrets/allowed", StringComparison.Ordinal)
-                            ? new[]
-                            {
-                                new Policy
-                                {
-                                    Principal = "*",
-                                    ResourcePattern = "/secrets/**",
-                                    Effect = "Allow",
-                                    Actions = "secrets:read",
-                                    IsEnabled = true
-                                }
-                            }
-                            : Enumerable.Empty<Policy>();
-                    }
-                    finally
-                    {
-                        Interlocked.Decrement(ref _activeCalls);
-                    }
-                });
-        }
-    }
-
     [Fact]
-    public async Task FilterReadableSecrets_ChecksPoliciesSequentiallyAndFiltersByPermission()
+    public async Task FilterReadableSecrets_LoadsPoliciesOnceAndFiltersByPermission()
     {
-        var policyRepository = new ConcurrencyDetectingPolicyRepository();
-        var policyEngine = new RbacPolicyEngine(policyRepository.Mock.Object);
+        var policyRepository = new Mock<IPolicyRepository>();
+        policyRepository
+            .Setup(repository => repository.GetActivePoliciesAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new Policy { Principal = "*", ResourcePattern = "/secrets/**", Effect = "Allow", Actions = "secrets:read" },
+                new Policy { Principal = "alice", ResourcePattern = "/secrets/denied-*", Effect = "Deny", Actions = "secrets:read" }
+            ]);
+        var policyEngine = new RbacPolicyEngine(policyRepository.Object);
         var secrets = new List<Secret>
         {
             new() { Name = "allowed-db-password" },
@@ -78,11 +38,14 @@ public class RbacSecretFilteringTests
             new() { Name = "denied-cert" },
             new() { Name = "allowed-webhook-token" }
         };
+        var user = new UserContext { Id = "alice", Username = "alice" };
 
-        var allowed = await SearchEndpoints.FilterReadableSecretsAsync(secrets, "alice", policyEngine);
+        var allowed = await SearchEndpoints.FilterReadableSecretsAsync(secrets, user, policyEngine);
 
         Assert.Equal(
             ["allowed-db-password", "allowed-signing-key", "allowed-webhook-token"],
             allowed.Select(secret => secret.Name).ToList());
+        policyRepository.Verify(repository => repository.GetActivePoliciesAsync(It.IsAny<CancellationToken>()), Times.Once);
+        policyRepository.VerifyNoOtherCalls();
     }
 }

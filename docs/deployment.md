@@ -592,6 +592,57 @@ kubectl exec -it deployment/keydral -n keydral -- \
   dotnet ef dbcontext info
 ```
 
+### Upgrading: Policy Evaluation
+
+Policies now follow the [policy rules](api/README.md#policy-rules) for every secret operation. Review the stored policies **before** you upgrade, because two groups of policies change behavior:
+
+- **Policies for `user:`, `group:` and `role:` start to apply.** Earlier versions stored them without using them. This includes **Allow** policies, which can give users access they did not have. `user:` takes a user ID, so `user:<username>` still matches nobody.
+- **Policies with values that are no longer accepted** are handled so that they never give more access:
+
+| Stored value | Effect of the policy |
+|---|---|
+| Effect other than `Allow` or `Deny` (also `allow` and `deny`) | The policy is a Deny, also in the rows below |
+| Unsupported principal | An Allow grants nothing. A Deny applies to **everyone**, because its target is unknown |
+| Empty action list, or an unknown action in it | An Allow grants only the known actions in the list. A Deny covers **every** action |
+| Empty resource pattern | An Allow grants nothing. A Deny covers **every** secret |
+| Other resource pattern that is no longer accepted | Used as it is. Patterns such as `/team-a/*` still match no secret |
+| Whitespace around the principal or resource pattern | An Allow with such a principal grants nothing, and such a pattern is used as it is. A Deny ignores the whitespace |
+| Empty name, or control characters in the name | No effect on access |
+
+A matching Deny always wins over an Allow. Check overlapping policies too: some users can lose access they had.
+
+List the policies that start to apply:
+
+```sql
+SELECT "Id", "Name", "Principal", "ResourcePattern", "Effect", "Actions"
+FROM "Policies"
+WHERE "IsEnabled" AND NOT "IsDeleted"
+  AND "Principal" ~ '^(user|group|role):'
+ORDER BY "Effect", "Principal";
+```
+
+List the policies with values that are no longer accepted:
+
+```sql
+SELECT "Id", "Name", "Principal", "ResourcePattern", "Effect", "Actions"
+FROM "Policies"
+WHERE "IsEnabled" AND NOT "IsDeleted"
+  AND NOT (
+    "Name" ~ '[^[:space:]]' AND "Name" !~ '[[:cntrl:]]'
+    AND ("Principal" = '*' OR (
+      "Principal" ~ '^([^:]+|(user|role|f:[^:]+):.+|group:/*[^/].*)$'
+      AND "Principal" !~ '[*[:cntrl:]]|^[[:space:]]|[[:space:]]$|^(user|role|group):/*[[:space:]]'))
+    AND "ResourcePattern" ~ '^([*][*]?$|/[*][*]|/secrets/.)'
+    AND "ResourcePattern" !~ '[[:cntrl:]]|[[:space:]]$'
+    AND "Effect" IN ('Allow', 'Deny')
+    AND "Actions" ~* '^([[:space:],]*(secrets:(read|write|delete|[*])|[*])[[:space:]]*(,|$))+[[:space:],]*$')
+ORDER BY "Name";
+```
+
+This query is slightly stricter than the API: it also lists partial action wildcards such as `secrets:r*`, which are valid. After the upgrade, the API logs the invalid enabled policies at startup (ID, name and reason, at most 50), as warnings that start with `Invalid policy`. If the database is unavailable at startup, it logs that it could not check.
+
+Correct, disable or delete invalid policies with `/api/policies`. That needs the `secret-admin` role and does not depend on policies, so a Deny cannot lock administrators out of it.
+
 ### Log Rotation
 
 ```bash

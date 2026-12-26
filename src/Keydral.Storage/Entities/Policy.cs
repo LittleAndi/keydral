@@ -34,13 +34,13 @@ public class Policy
     public string Rules { get; set; } = string.Empty;
 
     /// <summary>
-    /// The principal (user/group/role) this policy applies to.
-    /// Format: "user:john", "group:team-a", "role:admin", etc.
+    /// Who this policy applies to: "user:&lt;user id&gt;" (the token subject, not the username),
+    /// "group:&lt;name&gt;", "role:&lt;name&gt;", "*" for all, or a plain user ID.
     /// </summary>
     public string Principal { get; set; } = string.Empty;
 
     /// <summary>
-    /// Secret path pattern this policy applies to (e.g., "/team-a/*", "/admin/**", "*").
+    /// Secret path pattern this policy applies to (e.g., "/secrets/team-a-*", "/secrets/**", "*").
     /// </summary>
     public string ResourcePattern { get; set; } = "*";
 

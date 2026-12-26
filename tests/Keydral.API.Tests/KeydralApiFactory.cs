@@ -34,13 +34,18 @@ public class KeydralApiFactory : WebApplicationFactory<Program>
     public Mock<IAuditLogRepository> MockAuditLogRepository { get; } = new();
     public Mock<IRbacPolicyEngine> MockPolicyEngine { get; } = new();
 
+    /// <summary>
+    /// Evaluate policies from the policy repository instead of using <see cref="MockPolicyEngine"/>.
+    /// </summary>
+    public bool UseRealPolicyEngine { get; init; }
+
     public KeydralApiFactory()
     {
         // Set environment before host creation so correct appsettings file is loaded
         Environment.SetEnvironmentVariable("ASPNETCORE_ENVIRONMENT", "Testing");
         MockPolicyEngine
             .Setup(engine => engine.CanPerformAsync(
-                It.IsAny<string>(),
+                It.IsAny<UserContext>(),
                 It.IsAny<string>(),
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>()))
@@ -132,15 +137,19 @@ public class KeydralApiFactory : WebApplicationFactory<Program>
             if (auditRepoDescriptor != null)
                 services.Remove(auditRepoDescriptor);
 
-            var policyEngineDescriptor = services.FirstOrDefault(
-                d => d.ServiceType == typeof(IRbacPolicyEngine));
-            if (policyEngineDescriptor != null)
-                services.Remove(policyEngineDescriptor);
+            if (!UseRealPolicyEngine)
+            {
+                var policyEngineDescriptor = services.FirstOrDefault(
+                    d => d.ServiceType == typeof(IRbacPolicyEngine));
+                if (policyEngineDescriptor != null)
+                    services.Remove(policyEngineDescriptor);
+
+                services.AddScoped(_ => MockPolicyEngine.Object);
+            }
 
             services.AddScoped(_ => MockSecretRepository.Object);
             services.AddScoped(_ => MockPolicyRepository.Object);
             services.AddScoped(_ => MockAuditLogRepository.Object);
-            services.AddScoped(_ => MockPolicyEngine.Object);
             services.AddSingleton<IStartupFilter, TestUserContextStartupFilter>();
         });
     }
@@ -172,7 +181,7 @@ public class KeydralApiFactory : WebApplicationFactory<Program>
         MockPolicyEngine.Reset();
         MockPolicyEngine
             .Setup(engine => engine.CanPerformAsync(
-                It.IsAny<string>(),
+                It.IsAny<UserContext>(),
                 It.IsAny<string>(),
                 It.IsAny<string>(),
                 It.IsAny<CancellationToken>()))
@@ -240,6 +249,10 @@ internal sealed class TestAuthenticationHandler : AuthenticationHandler<Authenti
             new("preferred_username", userId),
             new("realm_access", JsonSerializer.Serialize(new { roles }))
         };
+        if (Request.Headers.TryGetValue("X-Test-Groups", out var groupValues))
+        {
+            claims.AddRange(groupValues.ToString().Split(',').Select(group => new Claim("groups", group)));
+        }
 
         var identity = new ClaimsIdentity(claims, SchemeName);
         var principal = new ClaimsPrincipal(identity);

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Moq;
 using Keydral.API.Models;
 using Keydral.API.Search;
+using Keydral.Core.Authentication;
 using Keydral.Storage.Entities;
 
 namespace Keydral.API.Tests;
@@ -55,11 +56,11 @@ public class SearchEndpointsTests
             ]);
         factory.MockPolicyEngine
             .Setup(engine => engine.CanPerformAsync(
-                It.IsAny<string>(),
+                It.IsAny<UserContext>(),
                 It.IsAny<string>(),
                 "secrets:read",
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string _, string resourcePath, string _, CancellationToken _) => resourcePath.EndsWith("db-password", StringComparison.Ordinal));
+            .ReturnsAsync((UserContext _, string resourcePath, string _, CancellationToken _) => resourcePath.EndsWith("db-password", StringComparison.Ordinal));
 
         using var client = factory.CreateAuthenticatedClient("alice");
 

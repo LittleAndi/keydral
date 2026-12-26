@@ -205,7 +205,7 @@ Keydral-specific conventions you MUST follow:
   Callers must NOT call SaveChangesAsync again — it causes a redundant round-trip.
 - Filtering, sorting, and pagination on unbounded tables (AuditLogs, Secrets, Versions) must be pushed
   to the DB query (Where/OrderBy/Skip/Take before ToListAsync), not done in memory after GetAllAsync.
-- PolicyRepository.MatchesResourcePattern is the canonical reference for safe glob-to-regex conversion.
+- ResourcePattern.Compile (src/Keydral.Core/Authorization) is the canonical reference for safe glob-to-regex conversion.
   Always call Regex.Escape() on the pattern before applying wildcard substitutions.
 - HasData seed values must use fixed timestamp constants (new DateTime(2026, 1, 1, ...)) — never
   DateTime.UtcNow or Guid.NewGuid(), which generate spurious migrations on every build.

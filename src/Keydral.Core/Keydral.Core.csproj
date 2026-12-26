@@ -11,4 +11,8 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Keydral.Core.Tests" />
+  </ItemGroup>
+
 </Project>

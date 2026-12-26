@@ -28,17 +28,7 @@ public interface IPolicyRepository : IRepository<Policy>
     Task<IEnumerable<Policy>> GetPoliciesByResourcePatternAsync(string resourcePattern, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get policies matching both principal and resource.
-    /// </summary>
-    Task<IEnumerable<Policy>> GetApplicablePoliciesAsync(string principal, string resource, CancellationToken cancellationToken = default);
-
-    /// <summary>
     /// Get policies by effect (Allow or Deny).
     /// </summary>
     Task<IEnumerable<Policy>> GetPoliciesByEffectAsync(string effect, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Check if a principal can perform an action on a resource.
-    /// </summary>
-    Task<bool> CanPerformActionAsync(string principal, string action, string resource, CancellationToken cancellationToken = default);
 }
