@@ -251,6 +251,27 @@ CreatedAt = DateTime.UtcNow
 
 ---
 
+### Vulnerable Packages
+
+The `Package Audit` workflow fails when a direct or transitive package has a known vulnerability, or when the vulnerability data can't be read. It runs on pull requests, on pushes to `main` and every Monday. GitHub turns off the weekly run after 60 days without activity in the repository; turn it on again under Actions. Run the same check locally:
+
+```bash
+dotnet restore --force --no-http-cache -p:PackageAudit=true
+```
+
+Fix a finding by updating the package. For a transitive package, update the package that brings it in, or add a direct reference to a fixed version.
+
+If there is no fix, or the vulnerability doesn't affect Keydral, add an exception to `Directory.Build.targets`. It must name the advisory and give a reason:
+
+```xml
+<NuGetAuditSuppress Include="https://github.com/advisories/GHSA-xxxx-xxxx-xxxx"
+                    Reason="Why this is acceptable, and when to remove it" />
+```
+
+Don't hide the `NU1900` to `NU1905` warnings with `NoWarn`. The check ignores it in projects and rejects it on package references.
+
+---
+
 ### Test Quality
 
 - Every test method must contain at least one assertion.
