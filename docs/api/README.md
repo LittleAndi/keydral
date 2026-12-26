@@ -576,7 +576,7 @@ The API enforces rate limits at two levels to ensure stability and prevent abuse
 
 ### Per-IP Global Limit
 
-Every IP address is limited to **1000 requests per minute** across all endpoints. This is the primary DDoS/noisy-neighbour mitigation layer.
+Every IP address is limited to **1000 requests per minute** across all endpoints. This is the primary DDoS/noisy-neighbour mitigation layer. For IPv6, all addresses in the same /64 network share one limit.
 
 The limit is applied before authentication and audit logging, so requests that fail authentication count towards it. Each request counts once. Health endpoints (`/health`, `/alive`) are included.
 
@@ -591,6 +591,8 @@ Trusted source IPs (internal services, monitoring agents) can be whitelisted in 
   "WhitelistedIPs": ["10.0.0.1", "192.168.1.50"]
 }
 ```
+
+Each entry is one complete IPv4 or IPv6 address and whitelists only that address, not its /64 network. IPv4 entries also match when the server reports the client as `::ffff:10.0.0.1`. The API does not start if an entry is not a valid address.
 
 ### Per-User Per-Endpoint Limits
 

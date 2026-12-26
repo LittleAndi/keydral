@@ -1,5 +1,7 @@
+using System.Net;
 using System.Security.Claims;
 using System.Threading.RateLimiting;
+using Keydral.API.Networking;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 
@@ -117,8 +119,7 @@ public static class RateLimitingExtensions
 
                 var userId  = context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value
                            ?? context.User?.FindFirst("sub")?.Value;
-                var ip      = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-                var userKey = userId != null ? $"user:{userId}" : $"ip:{ip}";
+                var userKey = userId != null ? $"user:{userId}" : $"ip:{GetPerIpKey(context)}";
 
                 return RateLimitPartition.GetSlidingWindowLimiter(
                     $"{policyName}:{userKey}",
@@ -145,9 +146,9 @@ public static class RateLimitingExtensions
         return services;
     }
 
-    /// <summary>Source address used as the per-IP partition key.</summary>
-    internal static string GetSourceAddress(HttpContext context)
-        => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    /// <summary>Per-IP partition key: the IPv4 address, or the /64 prefix of an IPv6 address.</summary>
+    internal static string GetPerIpKey(HttpContext context)
+        => ClientAddress.GetPartitionKey(context.Connection.RemoteIpAddress);
 
     /// <summary>Writes the 429 response shared by the per-IP and per-user limits.</summary>
     internal static async Task WriteRejectionAsync(HttpContext context, RateLimitLease lease, CancellationToken ct)
@@ -169,22 +170,24 @@ public static class RateLimitingExtensions
 
     private static PartitionedRateLimiter<HttpContext> CreatePerIpLimiter(IConfigurationSection section)
     {
-        var whitelistedIps = new HashSet<string>(
-            section.GetSection("WhitelistedIPs").Get<string[]>() ?? [],
-            StringComparer.OrdinalIgnoreCase);
+        var (whitelistedIps, whitelistUnknown) = ReadWhitelist(section.GetSection("WhitelistedIPs"));
 
         int perIpLimit = section.GetValue("PerIp:PermitLimit", 1000);
         int perIpWindow = section.GetValue("PerIp:WindowSeconds", 60);
 
         return PartitionedRateLimiter.Create<HttpContext, string>(context =>
         {
-            var ip = GetSourceAddress(context);
+            // The whitelist is matched on the full address, never on the /64 used as partition key.
+            var address = context.Connection.RemoteIpAddress;
+            var isWhitelisted = address == null
+                ? whitelistUnknown
+                : whitelistedIps.Contains(ClientAddress.Normalize(address));
 
-            if (whitelistedIps.Contains(ip))
-                return RateLimitPartition.GetNoLimiter($"whitelisted:{ip}");
+            if (isWhitelisted)
+                return RateLimitPartition.GetNoLimiter("whitelisted");
 
             return RateLimitPartition.GetSlidingWindowLimiter(
-                $"ip:{ip}",
+                $"ip:{GetPerIpKey(context)}",
                 _ => new SlidingWindowRateLimiterOptions
                 {
                     PermitLimit = perIpLimit,
@@ -193,6 +196,26 @@ public static class RateLimitingExtensions
                     AutoReplenishment = true
                 });
         });
+    }
+
+    private static (HashSet<IPAddress> Addresses, bool IncludesUnknown) ReadWhitelist(IConfigurationSection section)
+    {
+        ClientAddress.EnsureList(section);
+
+        var addresses = new HashSet<IPAddress>();
+        var includesUnknown = false;
+
+        foreach (var entry in section.Get<string[]>() ?? [])
+        {
+            if (string.Equals(entry, ClientAddress.Unknown, StringComparison.OrdinalIgnoreCase))
+                includesUnknown = true;
+            else if (ClientAddress.TryParse(entry, out var address))
+                addresses.Add(address);
+            else
+                throw new InvalidOperationException($"{section.Path} contains an invalid IP address: '{entry}'");
+        }
+
+        return (addresses, includesUnknown);
     }
 }
 

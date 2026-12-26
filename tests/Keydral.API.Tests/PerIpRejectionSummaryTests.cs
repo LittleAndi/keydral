@@ -34,6 +34,25 @@ public class PerIpRejectionSummaryTests
     }
 
     [Fact]
+    public async Task Summary_UsesTheSameKeyAsTheLimiter()
+    {
+        var logger = new RecordingLogger();
+        var factory = new PerIpTestFactory(
+            perIpLimit: 1,
+            configureServices: services => services.AddSingleton<ILogger<PerIpRejectionSummary>>(logger));
+
+        foreach (var address in new[] { "2001:db8::1", "2001:db8::2", "2001:db8::3" })
+        {
+            using var client = factory.CreateClientFrom(address, "not-a-valid-token");
+            await PerIpRateLimitingTests.SendAsync(client, "/api/secrets", 1);
+        }
+
+        await factory.DisposeAsync();
+
+        Assert.Equal("2001:db8::/64 (2)", Assert.Single(logger.Entries).Values["Addresses"]);
+    }
+
+    [Fact]
     public async Task Summary_IsLoggedPeriodically()
     {
         var logger = new RecordingLogger();

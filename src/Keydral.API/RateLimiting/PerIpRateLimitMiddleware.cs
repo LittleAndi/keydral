@@ -4,7 +4,7 @@ namespace Keydral.API.RateLimiting;
 
 /// <summary>
 /// Middleware that applies the per-IP limit. Each request takes exactly one permit from the
-/// partition of its source address. A rejected request gets a 429 and goes no further;
+/// partition of its source address (the /64 prefix for IPv6). A rejected request gets a 429 and goes no further;
 /// it is counted in <see cref="PerIpRejectionSummary"/>.
 /// </summary>
 public sealed class PerIpRateLimitMiddleware
@@ -33,7 +33,7 @@ public sealed class PerIpRateLimitMiddleware
             return;
         }
 
-        _rejections.Record(RateLimitingExtensions.GetSourceAddress(context));
+        _rejections.Record(RateLimitingExtensions.GetPerIpKey(context));
         await RateLimitingExtensions.WriteRejectionAsync(context, lease, context.RequestAborted);
     }
 }

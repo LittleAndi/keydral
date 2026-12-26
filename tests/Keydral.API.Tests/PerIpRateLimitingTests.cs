@@ -141,6 +141,58 @@ public class PerIpRateLimitingTests
         Assert.Equal(6, factory.AuditEntryCount);
     }
 
+    [Theory]
+    [InlineData("2001:db8:0:1::1", "2001:db8:0:1:ffff::2", true)]
+    [InlineData("2001:db8:0:1::1", "2001:db8:0:2::1", false)]
+    [InlineData("::ffff:192.0.2.1", "::ffff:192.0.2.2", false)]
+    [InlineData("::ffff:192.0.2.1", "192.0.2.1", true)]
+    public async Task AddressForms_ShareLimitOnlyForSameClient(string first, string second, bool shared)
+    {
+        await using var factory = new PerIpTestFactory(perIpLimit: 2);
+        using var firstClient = factory.CreateClientFrom(first, "not-a-valid-token");
+        using var secondClient = factory.CreateClientFrom(second, "not-a-valid-token");
+
+        await SendAsync(firstClient, "/api/secrets", 2);
+        var status = Assert.Single(await SendAsync(secondClient, "/api/secrets", 1));
+
+        Assert.Equal(shared ? HttpStatusCode.TooManyRequests : HttpStatusCode.Unauthorized, status);
+    }
+
+    [Theory]
+    [InlineData("192.0.2.1", "::ffff:192.0.2.1", true)]
+    [InlineData("::ffff:192.0.2.1", "192.0.2.1", true)]
+    [InlineData("192.0.2.1", "192.0.2.2", false)]
+    [InlineData("2001:DB8:0:1:0::1", "2001:db8:0:1::1", true)]
+    [InlineData("2001:db8:0:1::1", "2001:db8:0:1::2", false)]
+    [InlineData("2001:db8:0:1::", "2001:db8:0:1::2", false)]
+    public async Task WhitelistEntry_MatchesOnlyTheFullAddress(string entry, string address, bool whitelisted)
+    {
+        await using var factory = new PerIpTestFactory(
+            perIpLimit: 1,
+            settings: new() { ["RateLimiting:WhitelistedIPs:0"] = entry });
+        using var client = factory.CreateClientFrom(address, "not-a-valid-token");
+
+        var statuses = await SendAsync(client, "/api/secrets", 2);
+
+        Assert.Equal(whitelisted ? HttpStatusCode.Unauthorized : HttpStatusCode.TooManyRequests, statuses[1]);
+    }
+
+    [Theory]
+    [InlineData("RateLimiting:WhitelistedIPs:0", "10.0.0.0/8")]
+    [InlineData("RateLimiting:WhitelistedIPs:0", "10.1")]
+    [InlineData("RateLimiting:WhitelistedIPs:0", "010.0.0.1")]
+    [InlineData("RateLimiting:WhitelistedIPs:0", "[::1]:443")]
+    [InlineData("RateLimiting:WhitelistedIPs:0", "")]
+    [InlineData("RateLimiting:WhitelistedIPs", "10.0.0.1")]
+    public async Task InvalidWhitelist_FailsAtStartup(string key, string value)
+    {
+        await using var factory = new PerIpTestFactory(perIpLimit: 1, settings: new() { [key] = value });
+
+        var exception = Assert.Throws<InvalidOperationException>(() => factory.CreateClient());
+
+        Assert.Contains("RateLimiting:WhitelistedIPs", exception.Message);
+    }
+
     internal static async Task<List<HttpStatusCode>> SendAsync(HttpClient client, string path, int count)
     {
         var statuses = new List<HttpStatusCode>();
@@ -162,6 +214,7 @@ internal sealed class PerIpTestFactory(
     int perIpLimit,
     int perUserLimit = 1000,
     bool enabled = true,
+    Dictionary<string, string>? settings = null,
     Action<IServiceCollection>? configureServices = null) : WebApplicationFactory<Program>
 {
     private const string AddressHeader = "X-Test-Address";
@@ -184,6 +237,8 @@ internal sealed class PerIpTestFactory(
         builder.UseEnvironment("Testing");
         builder.UseSetting("RateLimiting:Enabled", enabled.ToString());
         builder.UseSetting("RateLimiting:PerIp:PermitLimit", perIpLimit.ToString());
+        foreach (var (key, value) in settings ?? [])
+            builder.UseSetting(key, value);
 
         builder.ConfigureServices(services =>
         {
