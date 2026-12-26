@@ -25,6 +25,42 @@ public class ApplicationDbContext : DbContext
     public DbSet<User> Users => Set<User>();
     public DbSet<Role> Roles => Set<Role>();
 
+    /// <inheritdoc />
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        AdvanceConcurrencyTokens();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    /// <inheritdoc />
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        AdvanceConcurrencyTokens();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>
+    /// UpdatedAt is the concurrency token of secrets and policies: a change is saved only if the row still has
+    /// the value that was loaded. That requires a new value for every change, also if the clock has not moved
+    /// or has been set back. PostgreSQL stores whole microseconds, so the value is cut to what will be stored.
+    /// </summary>
+    private void AdvanceConcurrencyTokens()
+    {
+        foreach (var entry in ChangeTracker.Entries().Where(entry => entry.State is EntityState.Added or EntityState.Modified))
+        {
+            foreach (var token in entry.Properties.Where(property => property.Metadata.IsConcurrencyToken))
+            {
+                var updatedAt = (DateTime)token.CurrentValue!;
+                updatedAt = updatedAt.AddTicks(-(updatedAt.Ticks % TimeSpan.TicksPerMicrosecond));
+
+                if (entry.State == EntityState.Modified && updatedAt <= (DateTime)token.OriginalValue!)
+                    updatedAt = ((DateTime)token.OriginalValue!).AddTicks(TimeSpan.TicksPerMicrosecond);
+
+                token.CurrentValue = updatedAt;
+            }
+        }
+    }
+
     /// <summary>
     /// Configures the entity model, relationships, and constraints.
     /// </summary>
@@ -40,6 +76,7 @@ public class ApplicationDbContext : DbContext
             entity.HasIndex(e => e.Name).IsUnique();
             entity.Property(e => e.EncryptedValue).IsRequired();
             entity.Property(e => e.IsDeleted).HasDefaultValue(false);
+            entity.Property(e => e.UpdatedAt).IsConcurrencyToken();
 
             // Foreign key to EncryptionKey
             entity.HasOne(e => e.EncryptionKey)
@@ -108,6 +145,7 @@ public class ApplicationDbContext : DbContext
             entity.Property(e => e.Actions).IsRequired();
             entity.Property(e => e.IsEnabled).HasDefaultValue(true);
             entity.Property(e => e.IsDeleted).HasDefaultValue(false);
+            entity.Property(e => e.UpdatedAt).IsConcurrencyToken();
 
             // Indexes for policy lookups
             entity.HasIndex(e => e.Principal);

@@ -12,12 +12,13 @@ public class AuditLog
     public Guid Id { get; set; } = Guid.NewGuid();
 
     /// <summary>
-    /// The action performed: "READ", "CREATE", "UPDATE", "DELETE", "FAILED_ACCESS".
+    /// The action performed: "READ", "LIST_VERSIONS", "CREATE", "UPDATE", "DELETE", "FAILED_ACCESS".
     /// </summary>
     public string Action { get; set; } = string.Empty;
 
     /// <summary>
-    /// Resource type being accessed: "SECRET", "POLICY", "ENCRYPTION_KEY".
+    /// Resource type being accessed: "Secret" or "Policy" for operations on them, otherwise the
+    /// first part of the request path after "/api", such as "SECRETS" for lists and searches.
     /// </summary>
     public string ResourceType { get; set; } = "SECRET";
 
@@ -33,12 +34,12 @@ public class AuditLog
 
     /// <summary>
     /// User/principal performing the action (from Keycloak identity).
-    /// Format: "user:john", "service:api-client", etc.
+    /// The username, or "anonymous" for requests without a valid login.
     /// </summary>
     public string Actor { get; set; } = string.Empty;
 
     /// <summary>
-    /// User ID (Guid from JWT claims).
+    /// User ID (Guid from JWT claims). Other user IDs are stored in <see cref="Metadata"/>.
     /// </summary>
     public Guid? UserId { get; set; }
 
@@ -58,7 +59,7 @@ public class AuditLog
     public string Result { get; set; } = "SUCCESS";
 
     /// <summary>
-    /// HTTP status code if applicable (200, 403, 404, etc.).
+    /// HTTP status code if applicable (200, 403, 404, etc.). 499 when the client disconnected first.
     /// </summary>
     public int? StatusCode { get; set; }
 

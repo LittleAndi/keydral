@@ -53,6 +53,20 @@ public class TrustedProxyTests
     }
 
     [Theory]
+    [InlineData("::ffff:192.0.2.1", "192.0.2.1")]
+    [InlineData("192.0.2.1", "192.0.2.1")]
+    [InlineData("2001:db8::1", "2001:db8::1")]
+    public async Task AuditEntries_HaveOneFormatPerSourceAddress(string address, string recorded)
+    {
+        await using var factory = CreateFactory(frameworkSwitch: false);
+        using var client = factory.CreateClientFrom(address, "not-a-valid-token");
+
+        await client.GetAsync("/api/secrets");
+
+        Assert.Equal([recorded], factory.AuditAddresses);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task UntrustedSender_HeaderIsIgnored(bool frameworkSwitch)

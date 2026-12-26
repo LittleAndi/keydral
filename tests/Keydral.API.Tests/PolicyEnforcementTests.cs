@@ -114,24 +114,23 @@ public class PolicyEnforcementTests
         using var allowedClient = CreateClient(allowed);
         using var deniedClient = CreateClient(denied);
 
-        // A denied create currently answers 400 and the other operations 401.
-        foreach (var (method, path, allowedStatus, deniedStatus) in new[]
+        foreach (var (method, path, allowedStatus) in new[]
         {
-            ("GET", "/api/secrets/db-password", HttpStatusCode.OK, HttpStatusCode.Unauthorized),
-            ("PUT", "/api/secrets/db-password", HttpStatusCode.OK, HttpStatusCode.Unauthorized),
-            ("POST", "/api/secrets/db-password/restore/1", HttpStatusCode.OK, HttpStatusCode.Unauthorized),
-            ("POST", "/api/secrets", HttpStatusCode.Created, HttpStatusCode.BadRequest),
-            ("DELETE", "/api/secrets/db-password", HttpStatusCode.NoContent, HttpStatusCode.Unauthorized)
+            ("GET", "/api/secrets/db-password", HttpStatusCode.OK),
+            ("PUT", "/api/secrets/db-password", HttpStatusCode.OK),
+            ("POST", "/api/secrets/db-password/restore/1", HttpStatusCode.OK),
+            ("POST", "/api/secrets", HttpStatusCode.Created),
+            ("DELETE", "/api/secrets/db-password", HttpStatusCode.NoContent)
         })
         {
             Assert.Equal((path, allowedStatus), (path, await SendAsync(allowedClient, method, path)));
-            Assert.Equal((path, deniedStatus), (path, await SendAsync(deniedClient, method, path)));
+            Assert.Equal((path, HttpStatusCode.Forbidden), (path, await SendAsync(deniedClient, method, path)));
         }
 
         denied.MockSecretRepository.Verify(
-            repository => repository.AddAsync(It.IsAny<Secret>(), It.IsAny<CancellationToken>()), Times.Never);
+            repository => repository.AddWithAuditAsync(It.IsAny<Secret>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
         denied.MockSecretRepository.Verify(
-            repository => repository.UpdateAsync(It.IsAny<Secret>(), It.IsAny<CancellationToken>()), Times.Never);
+            repository => repository.UpdateWithAuditAsync(It.IsAny<Secret>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Theory]
@@ -147,7 +146,7 @@ public class PolicyEnforcementTests
         using var deniedClient = CreateClient(denied);
 
         Assert.Equal(1, (await allowedClient.GetFromJsonAsync<JsonElement>("/api/secrets/db-password/versions")).GetArrayLength());
-        Assert.Equal(0, (await deniedClient.GetFromJsonAsync<JsonElement>("/api/secrets/db-password/versions")).GetArrayLength());
+        Assert.Equal(HttpStatusCode.Forbidden, await SendAsync(deniedClient, "GET", "/api/secrets/db-password/versions"));
 
         foreach (var (path, section) in new[]
         {
@@ -170,7 +169,7 @@ public class PolicyEnforcementTests
         using var otherClient = factory.CreateAuthenticatedClient("someone-else", "Secret-Reader");
 
         Assert.Equal(HttpStatusCode.OK, await SendAsync(client, "GET", "/api/secrets/db-password"));
-        Assert.Equal(HttpStatusCode.Unauthorized, await SendAsync(client, "GET", "/api/secrets/api-key"));
+        Assert.Equal(HttpStatusCode.Forbidden, await SendAsync(client, "GET", "/api/secrets/api-key"));
         Assert.Equal((1, "db-password"), await GetPageAsync(client, "/api/secrets", null));
         Assert.Equal(principal == "*" ? (1, "db-password") : (0, ""), await GetPageAsync(otherClient, "/api/secrets", null));
     }

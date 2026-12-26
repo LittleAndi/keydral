@@ -5,7 +5,7 @@ namespace Keydral.Storage.Repositories;
 /// <summary>
 /// Repository interface for Secret entity with specialized queries.
 /// </summary>
-public interface ISecretRepository : IRepository<Secret>
+public interface ISecretRepository : IAuditedRepository<Secret>
 {
     /// <summary>
     /// Get a secret by name.

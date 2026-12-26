@@ -11,6 +11,8 @@ public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
     // Without an explicit escape character Npgsql emits ESCAPE '', which disables backslash escaping.
     private const string LikeEscape = @"\";
 
+    private const int InsertTimeoutSeconds = 5;
+
     /// <summary>
     /// Constructor.
     /// </summary>
@@ -206,6 +208,23 @@ public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
             auditLogQuery = auditLogQuery.Where(log => log.Timestamp <= toDate.Value);
 
         return auditLogQuery;
+    }
+
+    /// <summary>
+    /// Add an audit log entry. Requests wait for this, so it gives up sooner than other commands.
+    /// </summary>
+    public override async Task<AuditLog> AddAsync(AuditLog entity, CancellationToken cancellationToken = default)
+    {
+        var defaultTimeout = Context.Database.GetCommandTimeout();
+        Context.Database.SetCommandTimeout(InsertTimeoutSeconds);
+        try
+        {
+            return await base.AddAsync(entity, cancellationToken);
+        }
+        finally
+        {
+            Context.Database.SetCommandTimeout(defaultTimeout);
+        }
     }
 
     /// <summary>

@@ -5,7 +5,7 @@ namespace Keydral.Storage.Repositories;
 /// <summary>
 /// Repository interface for Policy entity with specialized queries for RBAC.
 /// </summary>
-public interface IPolicyRepository : IRepository<Policy>
+public interface IPolicyRepository : IAuditedRepository<Policy>
 {
     /// <summary>
     /// Get a policy by name.

@@ -52,9 +52,27 @@ public abstract class Repository<T> : IRepository<T> where T : class
     /// </summary>
     public virtual async Task<T> UpdateAsync(T entity, CancellationToken cancellationToken = default)
     {
-        Context.Set<T>().Update(entity);
+        MarkUpdated(entity);
         await Context.SaveChangesAsync(cancellationToken);
         return entity;
+    }
+
+    /// <summary>
+    /// Make the next save update an entity. If the entity was loaded by this context, only the changed columns
+    /// are written. The concurrency token is always written, so that the save fails if the row has changed.
+    /// </summary>
+    protected void MarkUpdated(T entity)
+    {
+        var entry = Context.Entry(entity);
+        if (entry.State == EntityState.Detached)
+        {
+            Context.Set<T>().Update(entity);
+        }
+        else if (entry.State == EntityState.Unchanged)
+        {
+            foreach (var token in entry.Properties.Where(property => property.Metadata.IsConcurrencyToken))
+                token.IsModified = true;
+        }
     }
 
     /// <summary>

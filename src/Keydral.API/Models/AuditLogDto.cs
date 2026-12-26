@@ -11,7 +11,7 @@ public class AuditLogResponse
     public Guid Id { get; set; }
 
     /// <summary>
-    /// The action performed (READ, CREATE, UPDATE, DELETE).
+    /// The action performed (READ, LIST_VERSIONS, CREATE, UPDATE, DELETE or FAILED_ACCESS).
     /// </summary>
     public string Action { get; set; } = string.Empty;
 
@@ -19,6 +19,11 @@ public class AuditLogResponse
     /// User who performed the action.
     /// </summary>
     public string Actor { get; set; } = string.Empty;
+
+    /// <summary>
+    /// ID of the user who performed the action, if it is a GUID. Other IDs are in <see cref="Metadata"/>.
+    /// </summary>
+    public Guid? UserId { get; set; }
 
     /// <summary>
     /// Type of resource (Secret, Policy, etc).
@@ -29,6 +34,11 @@ public class AuditLogResponse
     /// Identifier of the resource.
     /// </summary>
     public string ResourceId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Name of the resource.
+    /// </summary>
+    public string ResourceName { get; set; } = string.Empty;
 
     /// <summary>
     /// Result of the action (SUCCESS, FAILED).
@@ -59,6 +69,16 @@ public class AuditLogResponse
     /// When this action was recorded.
     /// </summary>
     public DateTime Timestamp { get; set; }
+
+    /// <summary>
+    /// Request identifier, shared by all entries of one request.
+    /// </summary>
+    public string? RequestId { get; set; }
+
+    /// <summary>
+    /// Details as JSON, such as the old and new values of a changed policy.
+    /// </summary>
+    public string? Metadata { get; set; }
 }
 
 /// <summary>
