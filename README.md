@@ -96,6 +96,8 @@ APIs and features may change as the architecture evolves.
 
 Contributions, ideas, and discussions are welcome.
 
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for coding conventions, development rules, and the full contributor guide.
+
 ---
 
 ## 📜 License
