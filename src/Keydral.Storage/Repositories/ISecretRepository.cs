@@ -44,6 +44,11 @@ public interface ISecretRepository : IAuditedRepository<Secret>
     Task<bool> SecretNameExistsAsync(string name, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Check if a soft-deleted secret has this name. Its name stays in use.
+    /// </summary>
+    Task<bool> IsNameOfDeletedSecretAsync(string name, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Get all versions of a secret.
     /// </summary>
     Task<IEnumerable<SecretVersion>> GetSecretVersionsAsync(Guid secretId, CancellationToken cancellationToken = default);

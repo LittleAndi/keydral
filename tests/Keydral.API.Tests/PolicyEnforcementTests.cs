@@ -89,7 +89,7 @@ public class PolicyEnforcementTests
     {
         using var request = new HttpRequestMessage(new HttpMethod(method), path);
         if (method is "POST" or "PUT")
-            request.Content = JsonContent.Create(new { value = NewValue });
+            request.Content = JsonContent.Create(new { name = "new-secret", value = NewValue });
 
         using var response = await client.SendAsync(request);
         return response.StatusCode;
@@ -135,11 +135,11 @@ public class PolicyEnforcementTests
     /// A database can be set up to ignore case when it compares names. Access was checked for the other name.
     /// </summary>
     [Theory]
-    [InlineData("GET", "/api/secrets/DB-password")]
-    [InlineData("PUT", "/api/secrets/DB-password")]
-    [InlineData("DELETE", "/api/secrets/DB-password")]
-    [InlineData("POST", "/api/secrets/DB-password/restore/1")]
-    public async Task SecretWithAnotherNameThanRequested_IsNotFound(string method, string path)
+    [InlineData("GET", "/api/secrets/DB-password", HttpStatusCode.NotFound)]
+    [InlineData("PUT", "/api/secrets/DB-password", HttpStatusCode.Conflict)]
+    [InlineData("DELETE", "/api/secrets/DB-password", HttpStatusCode.NotFound)]
+    [InlineData("POST", "/api/secrets/DB-password/restore/1", HttpStatusCode.NotFound)]
+    public async Task SecretWithAnotherNameThanRequested_IsNotUsed(string method, string path, HttpStatusCode expected)
     {
         using var factory = await CreateFactoryAsync(AllowAll);
         using var client = CreateClient(factory);
@@ -147,9 +147,14 @@ public class PolicyEnforcementTests
         factory.MockSecretRepository
             .Setup(repository => repository.GetByNameAsync("DB-password", It.IsAny<CancellationToken>()))
             .ReturnsAsync(stored);
+        factory.MockSecretRepository
+            .Setup(repository => repository.SecretNameExistsAsync("DB-password", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
 
         Assert.NotNull(stored);
-        Assert.Equal(HttpStatusCode.NotFound, await SendAsync(client, method, path));
+        Assert.Equal(expected, await SendAsync(client, method, path));
+        factory.MockSecretRepository.Verify(
+            repository => repository.AddWithAuditAsync(It.IsAny<Secret>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
         factory.MockSecretRepository.Verify(
             repository => repository.UpdateWithAuditAsync(It.IsAny<Secret>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
     }

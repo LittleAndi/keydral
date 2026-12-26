@@ -144,10 +144,7 @@ Retrieve a specific secret by name with decrypted value.
   "value": "super-secret-password",
   "version": 3,
   "description": "PostgreSQL password",
-  "tags": {
-    "environment": "production",
-    "app": "backend"
-  },
+  "tags": "production,backend",
   "createdBy": "john@example.com",
   "createdAt": "2026-03-15T10:30:00Z"
 }
@@ -162,15 +159,77 @@ Retrieve a specific secret by name with decrypted value.
 
 ---
 
-### Create/Update Secret
+### Secret Names
+
+A new secret needs a name that follows these rules. Otherwise the request returns `400 Bad Request`.
+
+- 1 to 256 characters: the letters `a`-`z` and `A`-`Z`, digits, `-`, `_` and `.`
+- The first character is a letter or a digit
+- Not `search`, in any case, because `/api/secrets/search` is the [search](#search-secrets)
+
+A slash is not allowed, also not as `%2F`. Use another separator to group secrets, for example `team-a.db-password` or `team-a-db-password`.
+
+Names are case-sensitive and cannot be changed. The name of a deleted secret stays in use, so it cannot be given to a new secret. Existing secrets with names that do not follow the rules can still be read, updated and deleted.
+
+---
+
+### Create Secret
+
+**POST** `/api/secrets`
+
+Create a new secret. An existing secret is never changed, even if two requests create the same name at the same time: one of them gets `409 Conflict`.
+
+**Request Body:**
+
+```json
+{
+  "name": "db-password",
+  "value": "super-secret-password",
+  "description": "Optional description",
+  "tags": "production,backend"
+}
+```
+
+- `name` (string): See [Secret Names](#secret-names)
+- `value` (string): The value. It cannot be empty or only whitespace
+- `description` (string, optional)
+- `tags` (string, optional): Comma-separated tags
+
+**Response:** `201 Created` with the address of the secret in the `Location` header
+
+```json
+{
+  "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+  "name": "db-password",
+  "description": "Optional description",
+  "value": "super-secret-password",
+  "version": 1,
+  "createdAt": "2026-03-15T10:30:00Z",
+  "updatedAt": "2026-03-15T10:30:00Z",
+  "createdBy": "john@example.com",
+  "isDeleted": false,
+  "tags": "production,backend"
+}
+```
+
+**Errors:**
+
+- `400 Bad Request`: The name or the value is not valid. The message says why
+- `403 Forbidden`: User lacks write permission for this name. The answer is the same whether or not the secret exists
+- `409 Conflict`: A secret with this name already exists, or the name belongs to a deleted secret. Nothing was changed
+- `503 Service Unavailable`: The secret could not be recorded in the [audit log](#what-is-recorded), so it was not created
+
+---
+
+### Create or Update Secret
 
 **PUT** `/api/secrets/{name}`
 
-Create a new secret or update an existing one. Always creates a new version.
+Update the secret with this name, or create it if it does not exist. An update replaces the value and increases the version number. To be sure that no existing secret is changed, use [POST](#create-secret).
 
 **Path Parameters:**
 
-- `name` (string): Secret name (URL-encoded)
+- `name` (string): Secret name. A new secret must follow the rules for [Secret Names](#secret-names)
 
 **Request Body:**
 
@@ -178,33 +237,19 @@ Create a new secret or update an existing one. Always creates a new version.
 {
   "value": "new-secret-value",
   "description": "Optional description",
-  "tags": {
-    "key": "value"
-  }
+  "tags": "production,backend"
 }
 ```
 
-**Response:**
+In an update, a `description` or `tags` that is omitted or `null` keeps its stored value.
 
-```json
-{
-  "name": "db-password",
-  "value": "new-secret-value",
-  "version": 4,
-  "description": "Optional description",
-  "tags": {
-    "key": "value"
-  },
-  "createdBy": "john@example.com",
-  "createdAt": "2026-03-15T11:00:00Z"
-}
-```
+**Response:** `200 OK` after an update, or `201 Created` for a new secret. The body is the same as for [Create Secret](#create-secret).
 
 **Errors:**
 
-- `400 Bad Request`: Invalid input
-- `403 Forbidden`: User lacks write permission
-- `409 Conflict`: The secret was changed by another request at the same time, so nothing was changed
+- `400 Bad Request`: The value is not valid, or the secret does not exist and the name is not valid. The message says why
+- `403 Forbidden`: User lacks write permission. The answer is the same whether or not the secret exists
+- `409 Conflict`: The secret was changed or created by another request at the same time, or the name belongs to a deleted secret. Nothing was changed
 - `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
@@ -213,20 +258,13 @@ Create a new secret or update an existing one. Always creates a new version.
 
 **DELETE** `/api/secrets/{name}`
 
-Soft-delete a secret (marks as inactive, preserves history).
+Soft-delete a secret (marks as inactive). The name stays in use.
 
 **Path Parameters:**
 
 - `name` (string): Secret name (URL-encoded)
 
-**Response:**
-
-```json
-{
-  "success": true,
-  "message": "Secret deleted"
-}
-```
+**Response:** `204 No Content`
 
 **Errors:**
 
@@ -250,22 +288,20 @@ Retrieve version history for a secret.
 **Response:**
 
 ```json
-{
-  "items": [
-    {
-      "versionNumber": 4,
-      "changeDescription": "Updated for production",
-      "createdAt": "2026-03-15T11:00:00Z",
-      "createdBy": "john@example.com"
-    },
-    {
-      "versionNumber": 3,
-      "changeDescription": "Initial creation",
-      "createdAt": "2026-03-15T10:30:00Z",
-      "createdBy": "john@example.com"
-    }
-  ]
-}
+[
+  {
+    "versionNumber": 3,
+    "changeDescription": "Initial creation",
+    "createdAt": "2026-03-15T10:30:00Z",
+    "createdBy": "john@example.com"
+  },
+  {
+    "versionNumber": 4,
+    "changeDescription": "Updated for production",
+    "createdAt": "2026-03-15T11:00:00Z",
+    "createdBy": "john@example.com"
+  }
+]
 ```
 
 **Errors:**
@@ -418,7 +454,7 @@ Every request has one entry with the user, the action, the resource, the source 
 |---|---|---|
 | Read a secret value | `READ` | `Secret` |
 | List the versions of a secret | `LIST_VERSIONS` | `Secret` |
-| Create, update or delete a secret | `CREATE`, `UPDATE`, `DELETE` | `Secret` |
+| Create, update or delete a secret | `CREATE`, `UPDATE`, `DELETE`. A `PUT` is recorded as `CREATE` if the secret does not exist, and as `UPDATE` if access is denied | `Secret` |
 | Restore a secret | `UPDATE`, with `"operation": "restore"` and the version in `metadata` | `Secret` |
 | List or read policies | `READ` | `Policy` |
 | Create, update or delete a policy | `CREATE`, `UPDATE`, `DELETE` | `Policy` |
@@ -816,7 +852,7 @@ curl -H "Authorization: Bearer $TOKEN" \
   http://localhost:5001/api/secrets/db-password
 ```
 
-**Create secret:**
+**Create or update a secret:**
 
 ```bash
 curl -X PUT \

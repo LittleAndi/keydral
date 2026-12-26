@@ -1,7 +1,7 @@
 namespace Keydral.API.Models;
 
 /// <summary>
-/// Request DTO for creating or updating a secret.
+/// Request DTO for creating or updating the secret that the path names.
 /// </summary>
 public class CreateUpdateSecretRequest
 {
@@ -19,6 +19,17 @@ public class CreateUpdateSecretRequest
     /// Tags for categorization (comma-separated).
     /// </summary>
     public string? Tags { get; set; }
+}
+
+/// <summary>
+/// Request DTO for creating a secret with a name in the request body.
+/// </summary>
+public class CreateSecretRequest : CreateUpdateSecretRequest
+{
+    /// <summary>
+    /// The name of the new secret.
+    /// </summary>
+    public string Name { get; set; } = string.Empty;
 }
 
 /// <summary>

@@ -27,7 +27,7 @@ public class AuditEntriesTests
         .Select(number => $"new-plaintext-{number}")
         .First(value => value.GetHashCode().ToString().Length >= 8);
 
-    private static readonly object NewSecret = new { value = NewValue };
+    private static readonly object NewSecret = new { name = "new-secret", value = NewValue };
 
     private static readonly object NewPolicy = new
     {
