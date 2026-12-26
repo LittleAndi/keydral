@@ -16,25 +16,7 @@ internal static class CommandAuthentication
 
         if (!config.IsTokenValid() && !string.IsNullOrWhiteSpace(config.RefreshToken))
         {
-            var authService = new AuthenticationService(config.KeycloakUrl, config.Realm, config.ClientId);
-            try
-            {
-                var tokenResponse = await authService.RefreshTokenAsync(config.RefreshToken);
-
-                await configManager.UpdateTokenAsync(
-                    tokenResponse.AccessToken,
-                    // The server may leave this out, and the current one then stays in use (RFC 6749, section 6).
-                    tokenResponse.RefreshToken ?? config.RefreshToken,
-                    tokenResponse.ExpiresIn,
-                    config.Username ?? "user",
-                    config.UserId ?? string.Empty);
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidOperationException($"Could not refresh your session ({ex.Message}). Please run: keydral login", ex);
-            }
-
-            config = await configManager.LoadAsync();
+            config = await RefreshAsync(configManager, config, config.RefreshToken);
         }
 
         if (!config.IsTokenValid())
@@ -43,5 +25,39 @@ internal static class CommandAuthentication
         }
 
         return config;
+    }
+
+    private static async Task<CliConfig> RefreshAsync(
+        ConfigManager configManager, CliConfig config, string refreshToken)
+    {
+        TokenResponse tokenResponse;
+        bool stored;
+        CliConfig current;
+        try
+        {
+            var authService = new AuthenticationService(config.KeycloakUrl, config.Realm, config.ClientId);
+            tokenResponse = await authService.RefreshTokenAsync(refreshToken);
+
+            (stored, current) = await configManager.TryUpdateRefreshedTokenAsync(
+                refreshToken, tokenResponse.AccessToken, tokenResponse.RefreshToken, tokenResponse.ExpiresIn);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"Could not refresh your session ({ex.Message}). Please run: keydral login", ex);
+        }
+
+        if (stored)
+            return current;
+
+        // Another command changed the stored login in the meantime, so the new tokens are dropped.
+        // If that command refreshed the same session, its tokens are used. Revoking would end them too.
+        var loggedOut = !current.HasSession();
+        if (!loggedOut && ServerSession.IsSame(current.AccessToken, tokenResponse.AccessToken) != false)
+            return current;
+
+        await ServerSession.TryRevokeAsync(config, tokenResponse.RefreshToken ?? refreshToken);
+        throw new InvalidOperationException(loggedOut
+            ? "You logged out while this command was running. Please run: keydral login"
+            : "Your login changed while this command was running. Please run the command again.");
     }
 }

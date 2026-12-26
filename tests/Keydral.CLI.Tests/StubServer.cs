@@ -12,12 +12,12 @@ internal sealed class StubServer : IDisposable
     private readonly HttpListener _listener = new();
     private readonly List<(string Path, string Body)> _requests = [];
 
-    public StubServer(HttpStatusCode statusCode, string body = "")
+    public StubServer(HttpStatusCode statusCode, string body = "", Func<string, Task>? onRequest = null)
     {
         Url = $"http://localhost:{GetFreePort()}";
         _listener.Prefixes.Add($"{Url}/");
         _listener.Start();
-        _ = ServeAsync(statusCode, body);
+        _ = ServeAsync(statusCode, body, onRequest);
     }
 
     public string Url { get; }
@@ -35,7 +35,7 @@ internal sealed class StubServer : IDisposable
 
     public void Dispose() => _listener.Close();
 
-    private async Task ServeAsync(HttpStatusCode statusCode, string body)
+    private async Task ServeAsync(HttpStatusCode statusCode, string body, Func<string, Task>? onRequest)
     {
         try
         {
@@ -48,6 +48,9 @@ internal sealed class StubServer : IDisposable
                 {
                     _requests.Add((context.Request.Url!.AbsolutePath, requestBody));
                 }
+
+                if (onRequest is not null)
+                    await onRequest(context.Request.Url!.AbsolutePath);
 
                 context.Response.StatusCode = (int)statusCode;
                 context.Response.ContentType = "application/json";

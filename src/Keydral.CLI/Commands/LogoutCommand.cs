@@ -9,27 +9,21 @@ namespace Keydral.CLI.Commands;
 /// </summary>
 public class LogoutCommand
 {
-    private static readonly TimeSpan DefaultRevocationTimeout = TimeSpan.FromSeconds(5);
-
-    // A redirect is reported as a failure, and the token is never sent on to another address.
-    private static readonly HttpClient NoRedirectHttpClient =
-        new(new SocketsHttpHandler { AllowAutoRedirect = false });
-
     private readonly ConfigManager _configManager;
     private readonly IAnsiConsole _console;
-    private readonly HttpClient _httpClient;
-    private readonly TimeSpan _revocationTimeout;
+    private readonly HttpClient? _httpClient;
+    private readonly TimeSpan? _revocationTimeout;
 
     public LogoutCommand(ConfigManager configManager)
-        : this(configManager, AnsiConsole.Console, NoRedirectHttpClient, DefaultRevocationTimeout)
+        : this(configManager, AnsiConsole.Console, httpClient: null, revocationTimeout: null)
     {
     }
 
     internal LogoutCommand(
         ConfigManager configManager,
         IAnsiConsole console,
-        HttpClient httpClient,
-        TimeSpan revocationTimeout)
+        HttpClient? httpClient,
+        TimeSpan? revocationTimeout)
     {
         _configManager = configManager;
         _console = console;
@@ -57,33 +51,31 @@ public class LogoutCommand
         }
 
         // Remove the local tokens first, so that nothing on the server side can prevent it.
-        var refreshToken = config.RefreshToken;
-        var hadSession = false;
+        CliConfig? session;
         InvalidOperationException? localFailure = null;
         try
         {
-            hadSession = await _configManager.ClearCredentialsAsync();
+            session = await _configManager.ClearCredentialsAsync();
         }
         catch (InvalidOperationException ex)
         {
             localFailure = ex;
+            session = config.HasSession() ? config : null;
         }
 
-        var revocationFailure = string.IsNullOrWhiteSpace(refreshToken)
-            ? null
-            : await TryRevokeAsync(config, refreshToken);
+        var serverFailure = session is null ? null : await TryEndServerSessionAsync(session);
 
         if (localFailure is not null)
             WriteLocalFailure(localFailure);
-        else if (hadSession)
+        else if (session is not null)
             _console.MarkupLine("[bold green]✓ Logged out[/]");
         else
             _console.MarkupLine("You are not logged in.");
 
-        if (revocationFailure is not null)
+        if (serverFailure is not null)
         {
             _console.MarkupLine(
-                $"[bold yellow]⚠ The session in Keycloak may still be active:[/] {Markup.Escape(revocationFailure)}.");
+                $"[bold yellow]⚠ The session in Keycloak may still be active:[/] {Markup.Escape(serverFailure)}.");
         }
 
         return localFailure is null ? 0 : 1;
@@ -98,28 +90,12 @@ public class LogoutCommand
     /// <summary>
     /// Returns null on success, or the reason why the session could not be ended.
     /// </summary>
-    private async Task<string?> TryRevokeAsync(CliConfig config, string refreshToken)
+    private async Task<string?> TryEndServerSessionAsync(CliConfig session)
     {
-        using var timeout = new CancellationTokenSource(_revocationTimeout);
-        try
-        {
-            var authService = new AuthenticationService(
-                config.KeycloakUrl, config.Realm, config.ClientId, _httpClient);
-            await authService.RevokeRefreshTokenAsync(refreshToken, timeout.Token);
-            return null;
-        }
-        catch (OAuth2Exception ex)
-        {
-            return ex.Message;
-        }
-        catch (OperationCanceledException)
-        {
-            return "the server did not answer in time";
-        }
-        catch (Exception)
-        {
-            // For example no connection, or an invalid Keycloak URL in the configuration.
-            return "the server could not be reached";
-        }
+        // Keycloak ends the session for a refresh token only. Revoking an access token leaves the session active.
+        if (string.IsNullOrWhiteSpace(session.RefreshToken))
+            return "no refresh token was stored, and the CLI needs one to end the session";
+
+        return await ServerSession.TryRevokeAsync(session, session.RefreshToken, _httpClient, _revocationTimeout);
     }
 }

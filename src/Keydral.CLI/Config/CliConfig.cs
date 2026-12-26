@@ -64,6 +64,20 @@ public class CliConfig
         || UserId is not null;
 
     /// <summary>
+    /// A copy with the same settings and no session data.
+    /// </summary>
+    internal CliConfig WithoutSession()
+    {
+        var copy = (CliConfig)MemberwiseClone();
+        copy.AccessToken = null;
+        copy.RefreshToken = null;
+        copy.TokenExpiresAt = null;
+        copy.Username = null;
+        copy.UserId = null;
+        return copy;
+    }
+
+    /// <summary>
     /// Check if access token is still valid.
     /// </summary>
     public bool IsTokenValid()

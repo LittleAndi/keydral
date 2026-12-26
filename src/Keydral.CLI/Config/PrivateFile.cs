@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -10,36 +11,26 @@ namespace Keydral.CLI.Config;
 internal static class PrivateFile
 {
     private const UnixFileMode OwnerReadWrite = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const int MaxLinks = 40;
     private static readonly TimeSpan StaleAge = TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// Replace the file in one step. The content goes to a temporary file in the same directory,
-    /// which has restricted access from the moment it is created.
+    /// which has restricted access from the moment it is created. When the file can't be replaced,
+    /// for example because it is a mount point, the existing file is updated in place.
     /// </summary>
     public static async Task WriteAsync(string path, ReadOnlyMemory<byte> content)
     {
-        var target = ResolveTarget(path);
+        var target = ResolvePath(path);
         CreateDirectory(Path.GetDirectoryName(target)!);
 
         // Another CLI process may be writing right now, so leave recent files alone.
         DeleteTemporaryFiles(target, DateTime.UtcNow - StaleAge);
 
-        var temporaryPath = $"{target}.keydral-{Guid.NewGuid():N}.tmp";
-        try
-        {
-            await using (var stream = CreateNew(temporaryPath))
-            {
-                await stream.WriteAsync(content);
-                stream.Flush(flushToDisk: true);
-            }
-
-            File.Move(temporaryPath, target, overwrite: true);
-        }
-        catch
-        {
-            File.Delete(temporaryPath);
-            throw;
-        }
+        var exists = File.Exists(target);
+        var keepsOwner = !exists || !IsOwnedByAnotherUser(target);
+        if (!keepsOwner || !await TryReplaceAsync(target, content, canUpdateInPlace: exists))
+            await UpdateInPlaceAsync(target, content);
     }
 
     /// <summary>
@@ -47,48 +38,271 @@ internal static class PrivateFile
     /// </summary>
     public static void RestrictAccess(string path)
     {
-        var target = ResolveTarget(path);
+        var target = ResolvePath(path);
         if (!File.Exists(target))
             return;
 
         if (OperatingSystem.IsWindows())
             new FileInfo(target).SetAccessControl(CreateOwnerOnlySecurity());
         else
-            File.SetUnixFileMode(target, File.GetUnixFileMode(target) & OwnerReadWrite);
+            File.SetUnixFileMode(target, OwnerReadWrite);
+    }
+
+    /// <summary>
+    /// Restrict access if the file system supports it and the user may do so.
+    /// </summary>
+    public static void TryRestrictAccess(string path)
+    {
+        try
+        {
+            RestrictAccess(path);
+        }
+        catch (Exception)
+        {
+            // The exception type depends on the file system. IsPrivate tells whether it worked.
+        }
+    }
+
+    /// <summary>
+    /// Whether the file system reports that other users have no access.
+    /// </summary>
+    public static bool IsPrivate(string path)
+    {
+        try
+        {
+            var target = ResolvePath(path);
+            if (!OperatingSystem.IsWindows())
+                return (File.GetUnixFileMode(target) & ~OwnerReadWrite) == 0;
+
+            var allowed = GetAllowedIdentities();
+            var rules = new FileInfo(target).GetAccessControl()
+                .GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier));
+            foreach (FileSystemAccessRule rule in rules)
+            {
+                if (rule.AccessControlType == AccessControlType.Allow && !allowed.Contains(rule.IdentityReference))
+                    return false;
+            }
+
+            // Without any rules there is no access control, or no access at all.
+            return rules.Count > 0;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     /// <summary>
     /// Delete temporary files that an interrupted write left behind.
+    /// Tries every file, and returns the first failure.
     /// </summary>
-    public static void DeleteTemporaryFiles(string path) =>
-        DeleteTemporaryFiles(ResolveTarget(path), DateTime.MaxValue);
+    public static Exception? DeleteTemporaryFiles(string path) =>
+        DeleteTemporaryFiles(ResolvePath(path), DateTime.MaxValue);
 
-    private static void DeleteTemporaryFiles(string target, DateTime writtenBeforeUtc)
+    /// <summary>
+    /// Keep other CLI processes from changing the file until the result is disposed.
+    /// The lock file is next to the given path, also when that path is a link to another directory.
+    /// The operating system releases the lock when a process ends. Returns null without a lock when
+    /// one can't be created, or when another process holds it for too long.
+    /// </summary>
+    public static async Task<IDisposable?> TryLockAsync(string path, TimeSpan timeout)
     {
-        var directory = new DirectoryInfo(Path.GetDirectoryName(target)!);
-        if (!directory.Exists)
-            return;
-
-        foreach (var file in directory.EnumerateFiles($"{Path.GetFileName(target)}.keydral-*.tmp"))
+        var deadline = DateTime.UtcNow + timeout;
+        while (true)
         {
-            if (file.LastWriteTimeUtc < writtenBeforeUtc)
-                file.Delete();
+            try
+            {
+                var target = ResolvePath(path);
+
+                // Do not leave a lock file that the owner of the configuration can't open.
+                var mayCreate = !File.Exists(target) || !IsOwnedByAnotherUser(target);
+                var options = new FileStreamOptions
+                {
+                    Mode = mayCreate ? FileMode.OpenOrCreate : FileMode.Open,
+                    Access = FileAccess.ReadWrite,
+                    Share = FileShare.None
+                };
+                if (mayCreate && !OperatingSystem.IsWindows())
+                    options.UnixCreateMode = OwnerReadWrite;
+
+                return new FileStream($"{path}.lock", options);
+            }
+            catch (IOException ex) when (IsLockedByOther(ex) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
     }
 
     /// <summary>
-    /// Follow a symbolic link, so that the file it points to is updated and the link is kept.
+    /// Follow every symbolic link in the path, also in its directories, to the file that opening it reaches.
     /// </summary>
-    private static string ResolveTarget(string path)
+    internal static string ResolvePath(string path)
     {
-        var fullPath = Path.GetFullPath(path);
+        var current = SplitRoot(Path.GetFullPath(path), out var remaining);
+        var links = 0;
+
+        while (remaining.TryPop(out var name))
+        {
+            if (name == ".")
+                continue;
+
+            if (name == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? current;
+                continue;
+            }
+
+            var next = Path.Combine(current, name);
+            var link = GetLinkTarget(next);
+            if (link is null)
+            {
+                current = next;
+                continue;
+            }
+
+            if (++links > MaxLinks)
+                throw new IOException($"Too many symbolic links: {path}");
+
+            if (OperatingSystem.IsWindows())
+                link = Path.GetFullPath(link, current);
+
+            if (Path.IsPathRooted(link))
+                current = SplitRoot(link, out _, remaining);
+            else
+                PushParts(remaining, link);
+        }
+
+        return current;
+    }
+
+    private static string SplitRoot(string path, out Stack<string> parts, Stack<string>? remaining = null)
+    {
+        var root = Path.GetPathRoot(path)!;
+        parts = remaining ?? new Stack<string>();
+        PushParts(parts, path[root.Length..]);
+        return root;
+    }
+
+    private static void PushParts(Stack<string> stack, string path)
+    {
+        var parts = path.Split(
+            [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in parts.Reverse())
+        {
+            stack.Push(part);
+        }
+    }
+
+    private static string? GetLinkTarget(string path)
+    {
         try
         {
-            return File.ResolveLinkTarget(fullPath, returnFinalTarget: true)?.FullName ?? fullPath;
+            return new FileInfo(path).LinkTarget;
         }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return fullPath;
+            // A parent directory may be closed for reading. Opening the file then shows whether it matters.
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns false when the file has to be updated in place. A failure while the content is written,
+    /// such as a full disk, is thrown: the existing file is still intact then.
+    /// </summary>
+    private static async Task<bool> TryReplaceAsync(string target, ReadOnlyMemory<byte> content, bool canUpdateInPlace)
+    {
+        var temporaryPath = $"{target}.keydral-{Guid.NewGuid():N}.tmp";
+        try
+        {
+            FileStream stream;
+            try
+            {
+                stream = CreateNew(temporaryPath);
+            }
+            catch (Exception ex) when (canUpdateInPlace && ex is (IOException or UnauthorizedAccessException))
+            {
+                return false;
+            }
+
+            await using (stream)
+            {
+                await stream.WriteAsync(content);
+                stream.Flush(flushToDisk: true);
+            }
+
+            try
+            {
+                File.Move(temporaryPath, target, overwrite: true);
+            }
+            catch (Exception ex) when (canUpdateInPlace && ex is (IOException or UnauthorizedAccessException))
+            {
+                return false;
+            }
+
+            return true;
+        }
+        finally
+        {
+            TryDelete(temporaryPath);
+        }
+    }
+
+    /// <summary>
+    /// The old content is cut off first. An interruption can lose the content,
+    /// but it can't leave a part of the old content behind.
+    /// </summary>
+    private static async Task UpdateInPlaceAsync(string target, ReadOnlyMemory<byte> content)
+    {
+        TryRestrictAccess(target);
+
+        await using var stream = new FileStream(target, FileMode.Open, FileAccess.Write, FileShare.None);
+        stream.SetLength(0);
+        await stream.WriteAsync(content);
+        stream.Flush(flushToDisk: true);
+    }
+
+    private static Exception? DeleteTemporaryFiles(string target, DateTime writtenBeforeUtc)
+    {
+        Exception? firstFailure = null;
+        try
+        {
+            var directory = new DirectoryInfo(Path.GetDirectoryName(target)!);
+            if (!directory.Exists)
+                return null;
+
+            foreach (var file in directory.GetFiles($"{Path.GetFileName(target)}.keydral-*.tmp"))
+            {
+                if (file.LastWriteTimeUtc >= writtenBeforeUtc)
+                    continue;
+
+                var failure = TryDelete(file.FullName);
+                firstFailure ??= failure;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            firstFailure ??= ex;
+        }
+
+        return firstFailure;
+    }
+
+    private static Exception? TryDelete(string path)
+    {
+        try
+        {
+            File.Delete(path);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ex;
         }
     }
 
@@ -107,13 +321,21 @@ internal static class PrivateFile
     {
         if (OperatingSystem.IsWindows())
         {
-            return new FileInfo(path).Create(
-                FileMode.CreateNew,
-                FileSystemRights.Write,
-                FileShare.None,
-                bufferSize: 4096,
-                FileOptions.None,
-                CreateOwnerOnlySecurity());
+            try
+            {
+                return new FileInfo(path).Create(
+                    FileMode.CreateNew,
+                    FileSystemRights.Write,
+                    FileShare.None,
+                    bufferSize: 4096,
+                    FileOptions.None,
+                    CreateOwnerOnlySecurity());
+            }
+            catch (Exception)
+            {
+                // The file system may not support access control. Any other problem shows up again below.
+                return new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            }
         }
 
         return new FileStream(path, new FileStreamOptions
@@ -131,21 +353,71 @@ internal static class PrivateFile
     [SupportedOSPlatform("windows")]
     private static FileSecurity CreateOwnerOnlySecurity()
     {
-        using var identity = WindowsIdentity.GetCurrent();
         var security = new FileSecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-
-        SecurityIdentifier[] allowed =
-        [
-            identity.User!,
-            new(WellKnownSidType.LocalSystemSid, null),
-            new(WellKnownSidType.BuiltinAdministratorsSid, null)
-        ];
-        foreach (var sid in allowed)
+        foreach (var sid in GetAllowedIdentities())
         {
             security.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
         }
 
         return security;
     }
+
+    [SupportedOSPlatform("windows")]
+    private static IdentityReference[] GetAllowedIdentities()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return
+        [
+            identity.User!,
+            new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)
+        ];
+    }
+
+    private static bool IsLockedByOther(IOException exception)
+    {
+        const int SharingViolation = 32; // Windows
+        const int WouldBlockLinux = 11;
+        const int WouldBlockMacOS = 35;
+
+        var code = exception.HResult & 0xFFFF;
+        if (OperatingSystem.IsWindows())
+            return code == SharingViolation;
+
+        return code == (OperatingSystem.IsMacOS() ? WouldBlockMacOS : WouldBlockLinux);
+    }
+
+    /// <summary>
+    /// Replacing a file gives it to the current user, for example root when the CLI runs through sudo.
+    /// When the owner can't be read, root is assumed not to own the file.
+    /// </summary>
+    private static bool IsOwnedByAnotherUser(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return false;
+
+        const int CurrentDirectory = -100; // AT_FDCWD
+        const uint OwnerMask = 0x8; // STATX_UID
+        const int OwnerOffset = 20; // stx_uid, at the same place on every architecture
+        try
+        {
+            var buffer = new byte[256];
+            if (statx(CurrentDirectory, path, 0, OwnerMask, buffer) == 0)
+                return BitConverter.ToUInt32(buffer, OwnerOffset) != geteuid();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // Only Linux has statx.
+        }
+
+        return Environment.IsPrivilegedProcess;
+    }
+
+    [DllImport("libc")]
+    private static extern int statx(
+        int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, byte[] buffer);
+
+    [DllImport("libc")]
+    private static extern uint geteuid();
 }

@@ -48,17 +48,16 @@ public class LoginCommand
             var userId = claims.ContainsKey("sub") ?
                 (string)claims["sub"] : string.Empty;
 
-            // Save token
-            await _configManager.UpdateTokenAsync(
-                tokenResponse.AccessToken,
-                tokenResponse.RefreshToken,
-                tokenResponse.ExpiresIn,
-                username,
-                userId);
+            var warnings = await SaveLoginAsync(tokenResponse, username, userId);
 
             AnsiConsole.MarkupLine("");
             AnsiConsole.MarkupLine("[bold green]✓ Login successful![/]");
             AnsiConsole.MarkupLine($"[dim]Username: {username}[/]");
+
+            foreach (var warning in warnings)
+            {
+                AnsiConsole.MarkupLine($"[bold yellow]⚠ {Markup.Escape(warning)}[/]");
+            }
 
             var tokenLifetimeWarning = GetTokenLifetimeWarning(claims, DateTimeOffset.UtcNow);
             if (tokenLifetimeWarning is not null)
@@ -93,6 +92,41 @@ public class LoginCommand
             AnsiConsole.MarkupLine($"[bold red]✗ Unexpected error:[/] {ex.Message}");
             Environment.Exit(1);
         }
+    }
+
+    /// <summary>
+    /// Store the new tokens, then end the previous session. The login has succeeded once the tokens are stored,
+    /// so later problems are returned as warnings.
+    /// </summary>
+    internal async Task<IReadOnlyList<string>> SaveLoginAsync(TokenResponse tokenResponse, string username, string userId)
+    {
+        var previous = await _configManager.UpdateTokenAsync(
+            tokenResponse.AccessToken,
+            tokenResponse.RefreshToken,
+            tokenResponse.ExpiresIn,
+            username,
+            userId);
+
+        var warnings = new List<string>();
+        if (!_configManager.IsFilePrivate())
+        {
+            warnings.Add(
+                "Your login is stored, but the file system does not keep other users from reading the configuration file.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(previous.RefreshToken))
+        {
+            var failure = ServerSession.IsSame(previous.AccessToken, tokenResponse.AccessToken) switch
+            {
+                true => null, // The new login continues the session, and logout ends it.
+                false => await ServerSession.TryRevokeAsync(previous, previous.RefreshToken),
+                null => "the CLI could not tell it apart from the new session"
+            };
+            if (failure is not null)
+                warnings.Add($"Your previous session in Keycloak may still be active: {failure}.");
+        }
+
+        return warnings;
     }
 
     private static async Task<TokenResponse> WaitForAuthorizationAsync(

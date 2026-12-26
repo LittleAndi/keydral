@@ -1,18 +1,19 @@
 using System.Diagnostics;
 using System.Net;
+using Keydral.CLI.Config;
 
 namespace Keydral.CLI.Tests;
 
 /// <summary>
-/// Runs the real program. Unix only: there the environment decides where the configuration is stored,
-/// while Windows always uses the profile of the real user.
+/// Runs the real program. Linux only: there the environment decides where the configuration is stored.
+/// macOS ignores XDG_CONFIG_HOME, and Windows ignores APPDATA.
 /// </summary>
 public class LogoutProcessTests
 {
     private const UnixFileMode SharedFileMode =
         UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
 
-    [UnixFact]
+    [LinuxFact]
     public async Task Logout_RemovesSessionAndRevokesRefreshToken()
     {
         using var server = new StubServer(HttpStatusCode.OK);
@@ -32,7 +33,7 @@ public class LogoutProcessTests
         Assert.Contains($"token={TemporaryConfig.RefreshToken}", request.Body);
     }
 
-    [UnixFact]
+    [LinuxFact]
     public async Task Logout_WhenNotLoggedIn_RestrictsExistingFile()
     {
         using var config = new TemporaryConfig();
@@ -46,7 +47,7 @@ public class LogoutProcessTests
         Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, GetMode(config.ConfigPath));
     }
 
-    [UnixFact]
+    [LinuxFact]
     public async Task Logout_WithCorruptFile_ReturnsFailure()
     {
         using var config = new TemporaryConfig();
@@ -58,7 +59,7 @@ public class LogoutProcessTests
         Assert.Contains("Logout failed", result.Output);
     }
 
-    [UnixFact]
+    [LinuxFact]
     public async Task Logout_WithoutConfigDirectoryInHome_IgnoresCurrentDirectory()
     {
         // The home directory has no .config, and the current directory has a file at the same relative path.
@@ -73,8 +74,42 @@ public class LogoutProcessTests
         Assert.Equal(before, File.ReadAllText(config.ConfigPath));
     }
 
+    [Fact]
+    public async Task RunAsync_WithConfigOutsideTemporaryDirectory_IsRefused()
+    {
+        using var config = new TemporaryConfig();
+
+        // Another directory than the test's own. Nothing is started, so nothing is read or changed there.
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            RunAsync(config.Root, configHome: Path.Combine(Path.GetTempPath(), "keydral-other")));
+    }
+
+    /// <summary>
+    /// The path that the program will use, from its own code and with the same environment.
+    /// </summary>
+    private static string ResolveConfigPath(string home, string? configHome)
+    {
+        var oldHome = Environment.GetEnvironmentVariable("HOME");
+        var oldConfigHome = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("HOME", home);
+            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", configHome);
+            return PrivateFile.ResolvePath(CliConfig.GetConfigPath());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("HOME", oldHome);
+            Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", oldConfigHome);
+        }
+    }
+
     private static async Task<(int ExitCode, string Output)> RunAsync(string home, string? configHome)
     {
+        var configPath = ResolveConfigPath(home, configHome);
+        if (!configPath.StartsWith(PrivateFile.ResolvePath(home) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            throw new InvalidOperationException("The program would use a configuration outside the temporary directory.");
+
         var startInfo = new ProcessStartInfo("dotnet")
         {
             WorkingDirectory = home,

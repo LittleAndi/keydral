@@ -106,6 +106,150 @@ public class ConfigManagerTests
         Assert.Equal("custom-client", (string?)json["client_id"]);
     }
 
+    [Fact]
+    public async Task SaveAsync_WaitsForOtherProcess()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn();
+        Task save;
+
+        using (var configLock = await PrivateFile.TryLockAsync(config.ConfigPath, TimeSpan.Zero))
+        {
+            Assert.NotNull(configLock);
+            save = config.CreateManager().SaveAsync(new CliConfig());
+            await Task.Delay(300);
+            Assert.False(save.IsCompleted);
+            Assert.NotNull(config.ReadJson()["refresh_token"]);
+        }
+
+        await save;
+        Assert.Null(config.ReadJson()["refresh_token"]);
+    }
+
+    [Fact]
+    public async Task GetAuthenticatedConfigAsync_WhenLoggedOutDuringRefresh_DropsAndRevokesNewTokens()
+    {
+        using var config = new TemporaryConfig();
+        using var server = new StubServer(
+            HttpStatusCode.OK,
+            """{"access_token":"new-access","refresh_token":"new-refresh","expires_in":300}""",
+            path => path.EndsWith("/token") ? config.CreateManager().ClearCredentialsAsync() : Task.CompletedTask);
+        config.WriteLoggedIn(server.Url, expiresInSeconds: -60);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CommandAuthentication.GetAuthenticatedConfigAsync(config.CreateManager()));
+
+        Assert.Contains("logged out", exception.Message);
+        config.AssertSessionRemoved();
+        Assert.DoesNotContain("new-", File.ReadAllText(config.ConfigPath));
+        Assert.EndsWith("/revoke", server.Requests[^1].Path);
+        Assert.Contains("token=new-refresh&", server.Requests[^1].Body);
+    }
+
+    [Theory]
+    [InlineData("other-session", true)]
+    [InlineData("own-session", false)]
+    public async Task GetAuthenticatedConfigAsync_WhenLoginChangedDuringRefresh_KeepsStoredLogin(
+        string storedSessionId, bool isOtherLogin)
+    {
+        using var config = new TemporaryConfig();
+        var refreshed = TemporaryConfig.CreateAccessToken("own-session");
+        var stored = TemporaryConfig.CreateAccessToken(storedSessionId);
+        using var server = new StubServer(
+            HttpStatusCode.OK,
+            $$"""{"access_token":"{{refreshed}}","refresh_token":"dropped-refresh","expires_in":300}""",
+            path => path.EndsWith("/token")
+                ? config.CreateManager().UpdateTokenAsync(stored, "kept-refresh", 300, "bob", "bob-id")
+                : Task.CompletedTask);
+        config.WriteLoggedIn(server.Url, expiresInSeconds: -60);
+
+        var command = CommandAuthentication.GetAuthenticatedConfigAsync(config.CreateManager());
+
+        if (isOtherLogin)
+        {
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => command);
+            Assert.Contains("login changed", exception.Message);
+            Assert.Contains("token=dropped-refresh&", server.Requests[^1].Body);
+        }
+        else
+        {
+            Assert.Equal("kept-refresh", (await command).RefreshToken);
+            Assert.Single(server.Requests);
+        }
+
+        Assert.Equal("kept-refresh", (string?)config.ReadJson()["refresh_token"]);
+    }
+
+    [UnixFact]
+    public async Task SaveAsync_FollowsRelativeLinkInLinkedDirectory()
+    {
+        using var config = new TemporaryConfig();
+        var store = Path.Combine(config.Root, "store", "deep");
+        var target = Path.Combine(store, "shared", "config.json");
+        Directory.CreateDirectory(Path.Combine(store, "cli"));
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        File.WriteAllText(target, "{}");
+        File.CreateSymbolicLink(Path.Combine(store, "cli", "config.json"), "../shared/config.json");
+        Directory.CreateSymbolicLink(config.ConfigDirectory, Path.Combine("store", "deep", "cli"));
+
+        await config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id");
+        var stored = File.ReadAllText(target);
+        var removed = await config.CreateManager().ClearCredentialsAsync();
+
+        Assert.Contains("new-refresh", stored);
+        Assert.Equal("new-refresh", removed?.RefreshToken);
+        Assert.DoesNotContain("new-refresh", File.ReadAllText(target));
+        Assert.False(Directory.Exists(Path.Combine(config.Root, "shared")));
+    }
+
+    [UnixFact]
+    public void ResolvePath_FollowsLinksBeforeParentDirectories()
+    {
+        using var config = new TemporaryConfig();
+        var root = PrivateFile.ResolvePath(config.Root);
+        Directory.CreateDirectory(Path.Combine(root, "a", "b"));
+        Directory.CreateSymbolicLink(Path.Combine(root, "link"), Path.Combine(root, "a", "b"));
+        File.CreateSymbolicLink(Path.Combine(root, "file"), "link/../target");
+        File.CreateSymbolicLink(Path.Combine(root, "loop"), "loop");
+
+        Assert.Equal(Path.Combine(root, "a", "target"), PrivateFile.ResolvePath(Path.Combine(root, "file")));
+        Assert.Throws<IOException>(() => PrivateFile.ResolvePath(Path.Combine(root, "loop")));
+    }
+
+    [WindowsFact]
+    public async Task SaveAsync_WithOldTemporaryFileInUse_StillSaves()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn();
+        var usedFile = $"{config.ConfigPath}.keydral-1.tmp";
+        File.WriteAllText(usedFile, "leftover");
+        File.SetLastWriteTimeUtc(usedFile, DateTime.UtcNow.AddHours(-1));
+
+        using (new FileStream(usedFile, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            await config.CreateManager().SaveAsync(new CliConfig());
+        }
+
+        Assert.Null(config.ReadJson()["refresh_token"]);
+    }
+
+    [Fact]
+    public async Task IsFilePrivate_ReportsAccessForOtherUsers()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn();
+        SetMode(config.ConfigPath, SharedFileMode);
+        var manager = config.CreateManager();
+
+        // On Windows, the test only covers the restricted file: the inherited access differs between computers.
+        if (!OperatingSystem.IsWindows())
+            Assert.False(manager.IsFilePrivate());
+
+        await manager.SaveAsync(new CliConfig());
+
+        Assert.True(manager.IsFilePrivate());
+    }
+
     [UnixFact]
     public async Task SaveAsync_CreatesPrivateFileAndDirectory()
     {

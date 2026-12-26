@@ -1,3 +1,5 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using System.Text.Json.Nodes;
 using Keydral.CLI.Config;
 
@@ -28,15 +30,19 @@ internal sealed class TemporaryConfig : IDisposable
         File.WriteAllText(ConfigPath, content);
     }
 
-    public void WriteLoggedIn(string keycloakUrl = "https://keycloak.example", int expiresInSeconds = 300) =>
+    public void WriteLoggedIn(
+        string keycloakUrl = "https://keycloak.example",
+        int expiresInSeconds = 300,
+        string accessToken = AccessToken,
+        string? refreshToken = RefreshToken) =>
         WriteRaw(new JsonObject
         {
             ["api_url"] = "https://api.example",
             ["keycloak_url"] = keycloakUrl,
             ["realm"] = "custom-realm",
             ["client_id"] = "custom-client",
-            ["access_token"] = AccessToken,
-            ["refresh_token"] = RefreshToken,
+            ["access_token"] = accessToken,
+            ["refresh_token"] = refreshToken,
             ["token_expires_at"] = DateTime.UtcNow.AddSeconds(expiresInSeconds),
             ["username"] = "alice",
             ["user_id"] = "alice-id"
@@ -44,8 +50,14 @@ internal sealed class TemporaryConfig : IDisposable
 
     public JsonObject ReadJson() => JsonNode.Parse(File.ReadAllText(ConfigPath))!.AsObject();
 
+    /// <summary>
+    /// The files in the configuration directory, without the empty lock file.
+    /// </summary>
     public string[] FileNames() =>
-        Directory.GetFiles(ConfigDirectory).Select(path => Path.GetFileName(path)).ToArray();
+        Directory.GetFiles(ConfigDirectory)
+            .Select(path => Path.GetFileName(path))
+            .Where(name => name != "config.json.lock")
+            .ToArray();
 
     public void AssertSessionRemoved()
     {
@@ -68,15 +80,39 @@ internal sealed class TemporaryConfig : IDisposable
     /// </summary>
     public IDisposable BlockWrites()
     {
-        if (OperatingSystem.IsWindows())
-            return new FileStream(ConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var reader = new FileStream(ConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return OperatingSystem.IsWindows() ? reader : new Blocker(BlockReplacing(), reader);
+    }
 
-        File.SetUnixFileMode(ConfigPath, UnixFileMode.UserRead);
-        File.SetUnixFileMode(ConfigDirectory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+    /// <summary>
+    /// Make the directory read-only until the result is disposed. The file itself can still be changed. Unix only.
+    /// </summary>
+    public IDisposable BlockReplacing()
+    {
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(ConfigDirectory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
         return new RestoreDirectoryMode(ConfigDirectory);
     }
 
+    /// <summary>
+    /// An access token with a session id, as Keycloak issues it. It is not signed.
+    /// </summary>
+    public static string CreateAccessToken(string sessionId) =>
+        new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(claims: [new Claim("sid", sessionId)]));
+
     public void Dispose() => Directory.Delete(Root, recursive: true);
+
+    private sealed class Blocker(params IDisposable[] parts) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var part in parts)
+            {
+                part.Dispose();
+            }
+        }
+    }
 
     private sealed class RestoreDirectoryMode(string directory) : IDisposable
     {

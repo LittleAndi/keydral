@@ -13,6 +13,18 @@ internal sealed class UnixFactAttribute : FactAttribute
 }
 
 /// <summary>
+/// A test that only runs on Linux.
+/// </summary>
+internal sealed class LinuxFactAttribute : FactAttribute
+{
+    public LinuxFactAttribute()
+    {
+        if (!OperatingSystem.IsLinux())
+            Skip = "Requires Linux.";
+    }
+}
+
+/// <summary>
 /// A test that only runs on Windows.
 /// </summary>
 internal sealed class WindowsFactAttribute : FactAttribute

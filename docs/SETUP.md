@@ -505,7 +505,13 @@ The CLI keeps its settings and your login tokens in one file:
 
 On Linux, `XDG_CONFIG_HOME` replaces `~/.config` when it is set.
 
-Only your user can read the file. On Linux and macOS it has mode `0600`, and the CLI creates the directory with mode `0700`. On Windows, SYSTEM and administrators also have access. An existing file with wider permissions is corrected the next time the CLI writes it, and when you log out. If the file is a symbolic link, the CLI updates the file it points to.
+Only your user can read the file. On Linux and macOS it has mode `0600`, and the CLI creates the directory with mode `0700`. On Windows, SYSTEM and administrators also have access. An existing file with wider permissions is corrected the next time the CLI writes it, and when you log out. If the file is a symbolic link, the CLI updates the file it points to. Some file systems don't support these permissions. The CLI then stores the login anyway, and `keydral login` shows a warning.
+
+The CLI also keeps an empty file named `config.json.lock` in the same directory, so that two commands don't change the configuration at the same time. It is safe to delete when no command is running.
+
+**Linux without `~/.config`:** if that directory did not exist, an older CLI version may have stored your login in `keydral/config.json` under the directory where you ran the CLI. `keydral logout` does not find that file. Delete it if you have one.
+
+When you log in again, the CLI ends your previous session in Keycloak. If you logged in from the same browser session, Keycloak continues the existing session instead, and it stays active until you log out.
 
 ### Log Out
 

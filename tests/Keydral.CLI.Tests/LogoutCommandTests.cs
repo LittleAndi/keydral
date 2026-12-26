@@ -197,6 +197,84 @@ public class LogoutCommandTests
         Assert.Equal(["config.json"], config.FileNames());
     }
 
+    [Fact]
+    public async Task ExecuteAsync_WithoutRefreshToken_WarnsThatSessionMayBeActive()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn(refreshToken: null);
+        var handler = new RecordingHandler(HttpStatusCode.OK);
+
+        var result = await RunAsync(config, handler);
+
+        AssertLoggedOutWithWarning(config, result, "no refresh token was stored");
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenSessionIsStillStored_Fails()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn();
+        var manager = new ConfigManager(config.ConfigPath, writeFile: (_, _) => Task.CompletedTask);
+
+        var result = await RunAsync(config, new RecordingHandler(HttpStatusCode.OK), manager: manager);
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("Logout failed", result.Output);
+        Assert.Contains("still in the configuration file", result.Output);
+        Assert.DoesNotContain("Logged out", result.Output);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhileFileStaysLocked_StillRemovesSession()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn();
+        using var configLock = await PrivateFile.TryLockAsync(config.ConfigPath, TimeSpan.Zero);
+
+        var result = await RunAsync(config, new RecordingHandler(HttpStatusCode.OK));
+
+        Assert.NotNull(configLock);
+        Assert.Equal(0, result.ExitCode);
+        Assert.Null(config.ReadJson()["refresh_token"]);
+    }
+
+    [UnixFact]
+    public async Task ExecuteAsync_WithReadOnlyDirectory_UpdatesFileInPlace()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn(refreshToken: TemporaryConfig.RefreshToken + new string('x', 5000));
+
+        CommandResult result;
+        using (config.BlockReplacing())
+        {
+            result = await RunAsync(config, new RecordingHandler(HttpStatusCode.OK));
+        }
+
+        Assert.Equal(0, result.ExitCode);
+        config.AssertSessionRemoved();
+        Assert.Equal("custom-realm", (string?)config.ReadJson()["realm"]);
+    }
+
+    [WindowsFact]
+    public async Task ExecuteAsync_WithOneTemporaryFileInUse_DeletesTheOthersAndFails()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn();
+        var usedFile = $"{config.ConfigPath}.keydral-1.tmp";
+        File.WriteAllText($"{config.ConfigPath}.keydral-2.tmp", "leftover");
+
+        CommandResult result;
+        using (new FileStream(usedFile, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            result = await RunAsync(config, new RecordingHandler(HttpStatusCode.OK));
+        }
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal(["config.json", "config.json.keydral-1.tmp"], config.FileNames().Order());
+        Assert.Null(config.ReadJson()["refresh_token"]);
+    }
+
     private static void AssertLoggedOutWithWarning(TemporaryConfig config, CommandResult result, string reason)
     {
         Assert.Equal(0, result.ExitCode);
@@ -210,7 +288,7 @@ public class LogoutCommandTests
     /// Run the command as a new process would, and check that the output never contains a token.
     /// </summary>
     private static async Task<CommandResult> RunAsync(
-        TemporaryConfig config, RecordingHandler handler, TimeSpan? timeout = null)
+        TemporaryConfig config, RecordingHandler handler, TimeSpan? timeout = null, ConfigManager? manager = null)
     {
         using var httpClient = new HttpClient(handler);
         using var writer = new StringWriter();
@@ -222,7 +300,7 @@ public class LogoutCommandTests
         console.Profile.Width = 1000;
 
         var command = new LogoutCommand(
-            config.CreateManager(), console, httpClient, timeout ?? TimeSpan.FromSeconds(30));
+            manager ?? config.CreateManager(), console, httpClient, timeout ?? TimeSpan.FromSeconds(30));
         var exitCode = await command.ExecuteAsync();
 
         var output = writer.ToString();
