@@ -1,6 +1,6 @@
 using System.Net;
-using System.Security.Claims;
 using System.Threading.RateLimiting;
+using Keydral.API.Middleware;
 using Keydral.API.Networking;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
@@ -117,8 +117,7 @@ public static class RateLimitingExtensions
                 if (policyName == null || !policyStore.TryGetPolicy(policyName, out var policyInfo))
                     return RateLimitPartition.GetNoLimiter("no-policy");
 
-                var userId  = context.User?.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                           ?? context.User?.FindFirst("sub")?.Value;
+                var userId = context.GetUserContext()?.Id;
                 var userKey = userId != null ? $"user:{userId}" : $"ip:{GetPerIpKey(context)}";
 
                 return RateLimitPartition.GetSlidingWindowLimiter(

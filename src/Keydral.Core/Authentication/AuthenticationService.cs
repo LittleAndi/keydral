@@ -51,7 +51,7 @@ public class AuthenticationService : IAuthenticationService
         var idClaim = claimsPrincipal.FindFirst(SubClaimType);
         var usernameClaim = claimsPrincipal.FindFirst(PreferredUsernameClaimType);
 
-        if (idClaim?.Value == null || usernameClaim?.Value == null)
+        if (string.IsNullOrWhiteSpace(idClaim?.Value) || string.IsNullOrWhiteSpace(usernameClaim?.Value))
             return null;
 
         var userContext = new UserContext

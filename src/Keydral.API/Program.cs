@@ -137,8 +137,8 @@ app.UseAuthorization();
 app.UseUserContext();
 
 // Per-user rate limiting after authentication so that the per-user partition key resolves
-// the authenticated identity (ClaimTypes.NameIdentifier / "sub" claim).
-// Per-user quotas only work correctly when context.User is populated first.
+// the authenticated identity (the user context's ID, which is the token's "sub" claim).
+// Per-user quotas only work correctly when UseUserContext has run first.
 app.UseRateLimitHeaders();
 app.UseRateLimiter();
 
