@@ -40,11 +40,28 @@ public class CliConfig
     /// </summary>
     public static string GetConfigPath()
     {
-        var appDataDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        // DoNotVerify: without it the result is empty when the directory does not exist yet,
+        // and the path would then depend on the current directory.
+        var appDataDir = Environment.GetFolderPath(
+            Environment.SpecialFolder.ApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify);
+        if (string.IsNullOrEmpty(appDataDir))
+            throw new InvalidOperationException("Could not find your user configuration directory.");
+
         var keydralDir = Path.Combine(appDataDir, "keydral");
         var configPath = Path.Combine(keydralDir, "config.json");
         return configPath;
     }
+
+    /// <summary>
+    /// Check if any session data is stored.
+    /// </summary>
+    internal bool HasSession() =>
+        AccessToken is not null
+        || RefreshToken is not null
+        || TokenExpiresAt is not null
+        || Username is not null
+        || UserId is not null;
 
     /// <summary>
     /// Check if access token is still valid.

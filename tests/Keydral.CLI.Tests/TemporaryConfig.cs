@@ -1,0 +1,92 @@
+using System.Text.Json.Nodes;
+using Keydral.CLI.Config;
+
+namespace Keydral.CLI.Tests;
+
+/// <summary>
+/// A configuration file in its own temporary directory. It never touches the real user's configuration.
+/// </summary>
+internal sealed class TemporaryConfig : IDisposable
+{
+    public const string AccessToken = "stored-access-token";
+    public const string RefreshToken = "stored-refresh-token";
+
+    public string Root { get; } = Directory.CreateTempSubdirectory("keydral-cli-tests-").FullName;
+
+    public string ConfigDirectory => Path.Combine(Root, "keydral");
+
+    public string ConfigPath => Path.Combine(ConfigDirectory, "config.json");
+
+    /// <summary>
+    /// A manager that has not loaded anything yet, as in a new CLI process.
+    /// </summary>
+    public ConfigManager CreateManager() => new(ConfigPath);
+
+    public void WriteRaw(string content)
+    {
+        Directory.CreateDirectory(ConfigDirectory);
+        File.WriteAllText(ConfigPath, content);
+    }
+
+    public void WriteLoggedIn(string keycloakUrl = "https://keycloak.example", int expiresInSeconds = 300) =>
+        WriteRaw(new JsonObject
+        {
+            ["api_url"] = "https://api.example",
+            ["keycloak_url"] = keycloakUrl,
+            ["realm"] = "custom-realm",
+            ["client_id"] = "custom-client",
+            ["access_token"] = AccessToken,
+            ["refresh_token"] = RefreshToken,
+            ["token_expires_at"] = DateTime.UtcNow.AddSeconds(expiresInSeconds),
+            ["username"] = "alice",
+            ["user_id"] = "alice-id"
+        }.ToJsonString());
+
+    public JsonObject ReadJson() => JsonNode.Parse(File.ReadAllText(ConfigPath))!.AsObject();
+
+    public string[] FileNames() =>
+        Directory.GetFiles(ConfigDirectory).Select(path => Path.GetFileName(path)).ToArray();
+
+    public void AssertSessionRemoved()
+    {
+        var json = ReadJson();
+        foreach (var key in new[] { "access_token", "refresh_token", "token_expires_at", "username", "user_id" })
+        {
+            Assert.Null(json[key]);
+        }
+
+        foreach (var file in Directory.GetFiles(ConfigDirectory))
+        {
+            var content = File.ReadAllText(file);
+            Assert.DoesNotContain(AccessToken, content);
+            Assert.DoesNotContain(RefreshToken, content);
+        }
+    }
+
+    /// <summary>
+    /// Make updates of the configuration file fail until the result is disposed. Reading still works.
+    /// </summary>
+    public IDisposable BlockWrites()
+    {
+        if (OperatingSystem.IsWindows())
+            return new FileStream(ConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        File.SetUnixFileMode(ConfigPath, UnixFileMode.UserRead);
+        File.SetUnixFileMode(ConfigDirectory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        return new RestoreDirectoryMode(ConfigDirectory);
+    }
+
+    public void Dispose() => Directory.Delete(Root, recursive: true);
+
+    private sealed class RestoreDirectoryMode(string directory) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(
+                    directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+    }
+}

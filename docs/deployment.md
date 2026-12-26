@@ -961,7 +961,7 @@ dotnet test --configuration Release
 
 ```bash
 keydral login
-# Token cached in ~/.keydral/token.json
+# The login is stored in the CLI configuration, see "Where the CLI Stores Your Login" in docs/SETUP.md
 ```
 
 **Create secret**:

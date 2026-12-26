@@ -23,7 +23,8 @@ internal static class CommandAuthentication
 
                 await configManager.UpdateTokenAsync(
                     tokenResponse.AccessToken,
-                    tokenResponse.RefreshToken,
+                    // The server may leave this out, and the current one then stays in use (RFC 6749, section 6).
+                    tokenResponse.RefreshToken ?? config.RefreshToken,
                     tokenResponse.ExpiresIn,
                     config.Username ?? "user",
                     config.UserId ?? string.Empty);

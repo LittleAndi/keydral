@@ -488,7 +488,37 @@ keydral secret get db-password
 
 # Create secret
 keydral secret set api-key "my-secret-value"
+
+# Log out
+keydral logout
 ```
+
+### Where the CLI Stores Your Login
+
+The CLI keeps its settings and your login tokens in one file:
+
+| System  | File                                                  |
+| ------- | ----------------------------------------------------- |
+| Linux   | `~/.config/keydral/config.json`                       |
+| macOS   | `~/Library/Application Support/keydral/config.json`   |
+| Windows | `%APPDATA%\keydral\config.json`                       |
+
+On Linux, `XDG_CONFIG_HOME` replaces `~/.config` when it is set.
+
+Only your user can read the file. On Linux and macOS it has mode `0600`, and the CLI creates the directory with mode `0700`. On Windows, SYSTEM and administrators also have access. An existing file with wider permissions is corrected the next time the CLI writes it, and when you log out. If the file is a symbolic link, the CLI updates the file it points to.
+
+### Log Out
+
+`keydral logout` removes the tokens and your user name from the file and keeps the other settings. It then revokes the refresh token, which ends the CLI's session in Keycloak.
+
+| Result                                          | Exit code | What it means                                                                                                   |
+| ----------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| Logged out                                      | 0         | The tokens are removed and the session has ended.                                                               |
+| Logged out, with a warning about the session    | 0         | The tokens are removed, but Keycloak did not confirm. An administrator can end the session in the admin console. |
+| Not logged in                                   | 0         | There was nothing to remove.                                                                                    |
+| Logout failed                                   | 1         | The file could not be read or updated. The message says why.                                                    |
+
+An access token that was already issued can stay valid until it expires, because the API checks tokens without asking Keycloak. Keycloak's default lifetime is five minutes.
 
 ---
 

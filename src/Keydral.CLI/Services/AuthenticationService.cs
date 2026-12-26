@@ -294,6 +294,31 @@ public class AuthenticationService
     }
 
     /// <summary>
+    /// Revoke a refresh token (RFC 7009), which also ends its session in Keycloak.
+    /// </summary>
+    public async Task RevokeRefreshTokenAsync(string refreshToken, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post,
+            $"{_keycloakUrl}/realms/{_realm}/protocol/openid-connect/revoke");
+        request.Content = new FormUrlEncodedContent(new[]
+        {
+            new KeyValuePair<string, string>("token", refreshToken),
+            new KeyValuePair<string, string>("token_type_hint", "refresh_token"),
+            new KeyValuePair<string, string>("client_id", _clientId)
+        });
+
+        using var response = await _httpClient.SendAsync(
+            request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+
+        // RFC 7009 defines 200 as the only success status.
+        if (response.StatusCode != System.Net.HttpStatusCode.OK)
+        {
+            throw new OAuth2Exception("revocation_failed",
+                $"the server answered with status {(int)response.StatusCode}");
+        }
+    }
+
+    /// <summary>
     /// Extract claims from JWT token without validation (CLI use case).
     /// </summary>
     public Dictionary<string, object> ExtractClaims(string accessToken)
