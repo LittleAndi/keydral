@@ -1,5 +1,6 @@
 using System.Net;
 using Keydral.CLI.Commands;
+using Keydral.CLI.Config;
 using Keydral.CLI.Services;
 
 namespace Keydral.CLI.Tests;
@@ -62,6 +63,43 @@ public class LoginCommandTests
     }
 
     [Fact]
+    public async Task SaveLoginAsync_WhenPreviousLoginIsFromOtherServer_DoesNotSendTokenAndWarns()
+    {
+        using var config = new TemporaryConfig();
+        using var server = new StubServer(HttpStatusCode.OK);
+        config.WriteLoggedIn(
+            server.Url,
+            accessToken: TemporaryConfig.CreateAccessToken("old-session"),
+            sessionServer: "https://other.example/realms/custom-realm");
+
+        var warnings = await SaveLoginAsync(config, "new-session");
+
+        Assert.Contains("previous session", Assert.Single(warnings));
+        Assert.Empty(server.Requests);
+        Assert.Equal($"{server.Url}/realms/custom-realm", (string?)config.ReadJson()["session_server"]);
+    }
+
+    [Theory]
+    [InlineData("old-session", 1)]
+    [InlineData("new-session", 0)]
+    public async Task SaveLoginAsync_WhenSavingFails_EndsOnlyANewSession(string previousSessionId, int expectedRequests)
+    {
+        using var config = new TemporaryConfig();
+        using var server = new StubServer(HttpStatusCode.OK);
+        config.WriteLoggedIn(server.Url, accessToken: TemporaryConfig.CreateAccessToken(previousSessionId));
+        var manager = new ConfigManager(
+            config.ConfigPath, writeFile: (_, _, _) => throw new IOException("the disk is full"));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            SaveLoginAsync(config, "new-session", manager));
+
+        Assert.Contains("the disk is full", exception.Message);
+        Assert.Equal(expectedRequests, server.Requests.Count);
+        Assert.All(server.Requests, request => Assert.Contains("token=new-refresh&", request.Body));
+        Assert.Equal(TemporaryConfig.RefreshToken, (string?)config.ReadJson()["refresh_token"]);
+    }
+
+    [Fact]
     public async Task SaveLoginAsync_WithoutPreviousSession_OnlySaves()
     {
         using var config = new TemporaryConfig();
@@ -72,8 +110,12 @@ public class LoginCommandTests
         Assert.Equal("new-refresh", (string?)config.ReadJson()["refresh_token"]);
     }
 
-    private static Task<IReadOnlyList<string>> SaveLoginAsync(TemporaryConfig config, string sessionId) =>
-        new LoginCommand(config.CreateManager()).SaveLoginAsync(
+    private static async Task<IReadOnlyList<string>> SaveLoginAsync(
+        TemporaryConfig config, string sessionId, ConfigManager? manager = null)
+    {
+        manager ??= config.CreateManager();
+        return await new LoginCommand(manager).SaveLoginAsync(
+            await manager.LoadAsync(),
             new TokenResponse
             {
                 AccessToken = TemporaryConfig.CreateAccessToken(sessionId),
@@ -82,6 +124,7 @@ public class LoginCommandTests
             },
             "bob",
             "bob-id");
+    }
 
     [Fact]
     public void GetTokenLifetimeWarning_WithShortLivedToken_ReturnsWarning()

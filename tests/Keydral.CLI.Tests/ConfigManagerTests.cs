@@ -8,6 +8,7 @@ namespace Keydral.CLI.Tests;
 
 public class ConfigManagerTests
 {
+    private const string Server = "https://keycloak.example/realms/custom-realm";
     private const UnixFileMode PrivateFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const UnixFileMode SharedFileMode =
         PrivateFileMode | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
@@ -18,7 +19,7 @@ public class ConfigManagerTests
         using var config = new TemporaryConfig();
         config.WriteLoggedIn();
 
-        await config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id");
+        await config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id", Server);
 
         var json = config.ReadJson();
         Assert.Equal("new-access", (string?)json["access_token"]);
@@ -35,7 +36,7 @@ public class ConfigManagerTests
         config.WriteRaw("{ not json");
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id"));
+            config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id", Server));
 
         Assert.Equal("{ not json", File.ReadAllText(config.ConfigPath));
     }
@@ -64,7 +65,7 @@ public class ConfigManagerTests
         using (config.BlockWrites())
         {
             await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id"));
+                config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id", Server));
         }
 
         Assert.Equal(before, File.ReadAllText(config.ConfigPath));
@@ -147,37 +148,70 @@ public class ConfigManagerTests
     }
 
     [Theory]
-    [InlineData("other-session", true)]
-    [InlineData("own-session", false)]
+    [InlineData("own-session", null)]
+    [InlineData("other-session", "Please run the command again")]
+    [InlineData(null, "may still be active")]
     public async Task GetAuthenticatedConfigAsync_WhenLoginChangedDuringRefresh_KeepsStoredLogin(
-        string storedSessionId, bool isOtherLogin)
+        string? storedSessionId, string? expectedError)
     {
         using var config = new TemporaryConfig();
         var refreshed = TemporaryConfig.CreateAccessToken("own-session");
-        var stored = TemporaryConfig.CreateAccessToken(storedSessionId);
+        var stored = storedSessionId is null ? "opaque" : TemporaryConfig.CreateAccessToken(storedSessionId);
         using var server = new StubServer(
             HttpStatusCode.OK,
             $$"""{"access_token":"{{refreshed}}","refresh_token":"dropped-refresh","expires_in":300}""",
             path => path.EndsWith("/token")
-                ? config.CreateManager().UpdateTokenAsync(stored, "kept-refresh", 300, "bob", "bob-id")
+                ? config.CreateManager().UpdateTokenAsync(stored, "kept-refresh", 300, "bob", "bob-id", Server)
                 : Task.CompletedTask);
         config.WriteLoggedIn(server.Url, expiresInSeconds: -60);
 
         var command = CommandAuthentication.GetAuthenticatedConfigAsync(config.CreateManager());
 
-        if (isOtherLogin)
+        if (expectedError is null)
         {
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => command);
-            Assert.Contains("login changed", exception.Message);
-            Assert.Contains("token=dropped-refresh&", server.Requests[^1].Body);
+            Assert.Equal("kept-refresh", (await command).RefreshToken);
         }
         else
         {
-            Assert.Equal("kept-refresh", (await command).RefreshToken);
-            Assert.Single(server.Requests);
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => command);
+            Assert.Contains(expectedError, exception.Message);
         }
 
+        // Only a session that certainly is another one is ended.
+        var revocations = server.Requests.Where(request => request.Path.EndsWith("/revoke")).ToArray();
+        Assert.Equal(storedSessionId == "other-session" ? 1 : 0, revocations.Length);
+        Assert.All(revocations, request => Assert.Contains("token=dropped-refresh&", request.Body));
+
         Assert.Equal("kept-refresh", (string?)config.ReadJson()["refresh_token"]);
+    }
+
+    [Theory]
+    [InlineData("https://other.example/realms/custom-realm")]
+    [InlineData("")]
+    public async Task GetAuthenticatedConfigAsync_WithLoginFromOtherServer_DoesNotSendToken(string sessionServer)
+    {
+        using var server = new StubServer(HttpStatusCode.OK, """{"access_token":"new-access","expires_in":300}""");
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn(server.Url, expiresInSeconds: -60, sessionServer: sessionServer);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CommandAuthentication.GetAuthenticatedConfigAsync(config.CreateManager()));
+
+        Assert.Contains("keydral login", exception.Message);
+        Assert.Empty(server.Requests);
+        Assert.Equal(TemporaryConfig.RefreshToken, (string?)config.ReadJson()["refresh_token"]);
+    }
+
+    [UnixFact]
+    public void IsReplacingBlocked_OnlyForDirectoryAndMountProblems()
+    {
+        const int noSpace = 28;
+        const int quotaExceeded = 122;
+
+        Assert.True(PrivateFile.IsReplacingBlocked(new UnauthorizedAccessException()));
+        Assert.All(new[] { 16, 18, 30 }, code => Assert.True(PrivateFile.IsReplacingBlocked(new IOException("", code))));
+        Assert.All(new[] { noSpace, quotaExceeded }, code =>
+            Assert.False(PrivateFile.IsReplacingBlocked(new IOException("", code))));
     }
 
     [UnixFact]
@@ -192,7 +226,7 @@ public class ConfigManagerTests
         File.CreateSymbolicLink(Path.Combine(store, "cli", "config.json"), "../shared/config.json");
         Directory.CreateSymbolicLink(config.ConfigDirectory, Path.Combine("store", "deep", "cli"));
 
-        await config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id");
+        await config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id", Server);
         var stored = File.ReadAllText(target);
         var removed = await config.CreateManager().ClearCredentialsAsync();
 
@@ -283,7 +317,7 @@ public class ConfigManagerTests
         Directory.CreateDirectory(config.ConfigDirectory);
         File.CreateSymbolicLink(config.ConfigPath, target);
 
-        await config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id");
+        await config.CreateManager().UpdateTokenAsync("new-access", "new-refresh", 300, "bob", "bob-id", Server);
 
         Assert.Equal(target, new FileInfo(config.ConfigPath).LinkTarget);
         Assert.Contains("new-access", File.ReadAllText(target));

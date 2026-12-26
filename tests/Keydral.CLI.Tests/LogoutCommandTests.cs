@@ -210,12 +210,42 @@ public class LogoutCommandTests
         Assert.Empty(handler.Requests);
     }
 
+    [Theory]
+    [InlineData("https://other.example/realms/custom-realm")]
+    [InlineData("https://keycloak.example/realms/other-realm")]
+    [InlineData("")]
+    public async Task ExecuteAsync_WithLoginFromOtherServer_DoesNotSendTokenAndWarns(string sessionServer)
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn(sessionServer: sessionServer);
+        var handler = new RecordingHandler(HttpStatusCode.OK);
+
+        var result = await RunAsync(config, handler);
+
+        AssertLoggedOutWithWarning(config, result, "not made with the Keycloak server");
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WithTrailingSlashInUrl_StillRevokes()
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn(
+            "https://keycloak.example/", sessionServer: "https://keycloak.example/realms/custom-realm");
+        var handler = new RecordingHandler(HttpStatusCode.OK);
+
+        var result = await RunAsync(config, handler);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Single(handler.Requests);
+    }
+
     [Fact]
     public async Task ExecuteAsync_WhenSessionIsStillStored_Fails()
     {
         using var config = new TemporaryConfig();
         config.WriteLoggedIn();
-        var manager = new ConfigManager(config.ConfigPath, writeFile: (_, _) => Task.CompletedTask);
+        var manager = new ConfigManager(config.ConfigPath, writeFile: (_, _, _) => Task.CompletedTask);
 
         var result = await RunAsync(config, new RecordingHandler(HttpStatusCode.OK), manager: manager);
 

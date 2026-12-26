@@ -29,6 +29,13 @@ public class CliConfig
     [JsonPropertyName("token_expires_at")]
     public DateTime? TokenExpiresAt { get; set; }
 
+    /// <summary>
+    /// The server that issued the tokens. They are never sent to another one.
+    /// This is the address the CLI used, because the issuer in a token can differ from it behind a proxy.
+    /// </summary>
+    [JsonPropertyName("session_server")]
+    public string? SessionServer { get; set; }
+
     [JsonPropertyName("username")]
     public string? Username { get; set; }
 
@@ -60,8 +67,19 @@ public class CliConfig
         AccessToken is not null
         || RefreshToken is not null
         || TokenExpiresAt is not null
+        || SessionServer is not null
         || Username is not null
         || UserId is not null;
+
+    /// <summary>
+    /// The address of the configured server and realm.
+    /// </summary>
+    internal string GetServer() => $"{KeycloakUrl.TrimEnd('/')}/realms/{Realm}";
+
+    /// <summary>
+    /// Whether the configured server issued the stored tokens. False when that was not recorded.
+    /// </summary>
+    internal bool IsSessionServer() => SessionServer == GetServer();
 
     /// <summary>
     /// A copy with the same settings and no session data.
@@ -72,6 +90,7 @@ public class CliConfig
         copy.AccessToken = null;
         copy.RefreshToken = null;
         copy.TokenExpiresAt = null;
+        copy.SessionServer = null;
         copy.Username = null;
         copy.UserId = null;
         return copy;

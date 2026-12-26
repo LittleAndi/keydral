@@ -34,7 +34,8 @@ internal sealed class TemporaryConfig : IDisposable
         string keycloakUrl = "https://keycloak.example",
         int expiresInSeconds = 300,
         string accessToken = AccessToken,
-        string? refreshToken = RefreshToken) =>
+        string? refreshToken = RefreshToken,
+        string? sessionServer = null) =>
         WriteRaw(new JsonObject
         {
             ["api_url"] = "https://api.example",
@@ -44,6 +45,7 @@ internal sealed class TemporaryConfig : IDisposable
             ["access_token"] = accessToken,
             ["refresh_token"] = refreshToken,
             ["token_expires_at"] = DateTime.UtcNow.AddSeconds(expiresInSeconds),
+            ["session_server"] = sessionServer ?? $"{keycloakUrl}/realms/custom-realm",
             ["username"] = "alice",
             ["user_id"] = "alice-id"
         }.ToJsonString());
@@ -62,7 +64,7 @@ internal sealed class TemporaryConfig : IDisposable
     public void AssertSessionRemoved()
     {
         var json = ReadJson();
-        foreach (var key in new[] { "access_token", "refresh_token", "token_expires_at", "username", "user_id" })
+        foreach (var key in new[] { "access_token", "refresh_token", "token_expires_at", "session_server", "username", "user_id" })
         {
             Assert.Null(json[key]);
         }
@@ -97,9 +99,11 @@ internal sealed class TemporaryConfig : IDisposable
 
     /// <summary>
     /// An access token with a session id, as Keycloak issues it. It is not signed.
+    /// The issuer is not the address in the configuration, as can happen behind a proxy.
     /// </summary>
     public static string CreateAccessToken(string sessionId) =>
-        new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(claims: [new Claim("sid", sessionId)]));
+        new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
+            issuer: "https://proxy.example/realms/custom-realm", claims: [new Claim("sid", sessionId)]));
 
     public void Dispose() => Directory.Delete(Root, recursive: true);
 

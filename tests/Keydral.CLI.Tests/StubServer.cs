@@ -22,6 +22,11 @@ internal sealed class StubServer : IDisposable
 
     public string Url { get; }
 
+    /// <summary>
+    /// The Location header of every answer.
+    /// </summary>
+    public string? RedirectLocation { get; init; }
+
     public IReadOnlyList<(string Path, string Body)> Requests
     {
         get
@@ -53,6 +58,9 @@ internal sealed class StubServer : IDisposable
                     await onRequest(context.Request.Url!.AbsolutePath);
 
                 context.Response.StatusCode = (int)statusCode;
+                if (RedirectLocation is not null)
+                    context.Response.RedirectLocation = RedirectLocation;
+
                 context.Response.ContentType = "application/json";
                 context.Response.Close(Encoding.UTF8.GetBytes(body), willBlock: true);
             }

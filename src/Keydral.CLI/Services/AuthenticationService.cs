@@ -77,7 +77,8 @@ internal class OAuth2ErrorResponse
 /// </summary>
 public class AuthenticationService
 {
-    private static readonly HttpClient SharedHttpClient = new();
+    // A redirect is reported as an error, so tokens and codes are never sent on to another address.
+    private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler { AllowAutoRedirect = false });
     private readonly string _keycloakUrl;
     private readonly string _realm;
     private readonly string _clientId;
@@ -98,6 +99,23 @@ public class AuthenticationService
         _delayAsync = delayAsync ?? (delay => Task.Delay(delay));
     }
 
+    private async Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        HttpCompletionOption completionOption = HttpCompletionOption.ResponseContentRead,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await _httpClient.SendAsync(request, completionOption, cancellationToken);
+        var status = (int)response.StatusCode;
+        if (status is >= 300 and < 400)
+        {
+            response.Dispose();
+            throw new OAuth2Exception("unexpected_redirect",
+                $"the server answered with a redirect (status {status}), so check keycloak_url in the configuration");
+        }
+
+        return response;
+    }
+
     /// <summary>
     /// Initiate device flow login and return device code information.
     /// </summary>
@@ -113,7 +131,7 @@ public class AuthenticationService
 
         request.Content = content;
 
-        var response = await _httpClient.SendAsync(request);
+        var response = await SendAsync(request);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -168,7 +186,7 @@ public class AuthenticationService
                 });
 
                 request.Content = content;
-                var response = await _httpClient.SendAsync(request);
+                var response = await SendAsync(request);
 
                 if (response.IsSuccessStatusCode)
                 {
@@ -269,7 +287,7 @@ public class AuthenticationService
         });
 
         request.Content = content;
-        var response = await _httpClient.SendAsync(request);
+        var response = await SendAsync(request);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -307,7 +325,7 @@ public class AuthenticationService
             new KeyValuePair<string, string>("client_id", _clientId)
         });
 
-        using var response = await _httpClient.SendAsync(
+        using var response = await SendAsync(
             request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
 
         // RFC 7009 defines 200 as the only success status.

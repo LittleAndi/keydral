@@ -10,7 +10,7 @@ public class ConfigManager
     private static readonly JsonSerializerOptions SerializerOptions = new() { WriteIndented = true };
     private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(3);
     private readonly string _configPath;
-    private readonly Func<string, ReadOnlyMemory<byte>, Task> _writeFile;
+    private readonly Func<string, ReadOnlyMemory<byte>, bool, Task> _writeFile;
     private CliConfig? _config;
 
     public ConfigManager()
@@ -18,7 +18,7 @@ public class ConfigManager
     {
     }
 
-    internal ConfigManager(string configPath, Func<string, ReadOnlyMemory<byte>, Task>? writeFile = null)
+    internal ConfigManager(string configPath, Func<string, ReadOnlyMemory<byte>, bool, Task>? writeFile = null)
     {
         _configPath = configPath;
         _writeFile = writeFile ?? PrivateFile.WriteAsync;
@@ -78,9 +78,9 @@ public class ConfigManager
     internal bool IsFilePrivate() => PrivateFile.IsPrivate(_configPath);
 
     /// <summary>
-    /// Store the tokens of a new login. Returns the configuration as it was before.
+    /// Store the tokens of a new login and the server that issued them. Returns the configuration as it was before.
     /// </summary>
-    public async Task<CliConfig> UpdateTokenAsync(string accessToken, string? refreshToken, int expiresInSeconds, string username, string userId)
+    public async Task<CliConfig> UpdateTokenAsync(string accessToken, string? refreshToken, int expiresInSeconds, string username, string userId, string server)
     {
         using var configLock = await PrivateFile.TryLockAsync(_configPath, LockTimeout);
         var previous = await ReadAsync();
@@ -88,6 +88,7 @@ public class ConfigManager
         config.AccessToken = accessToken;
         config.RefreshToken = refreshToken;
         config.TokenExpiresAt = DateTime.UtcNow.AddSeconds(expiresInSeconds);
+        config.SessionServer = server;
         config.Username = username;
         config.UserId = userId;
 
@@ -148,7 +149,8 @@ public class ConfigManager
     {
         try
         {
-            await _writeFile(_configPath, JsonSerializer.SerializeToUtf8Bytes(config, SerializerOptions));
+            await _writeFile(
+                _configPath, JsonSerializer.SerializeToUtf8Bytes(config, SerializerOptions), config.HasSession());
             _config = config;
         }
         catch (Exception ex)

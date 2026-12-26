@@ -17,9 +17,11 @@ internal static class PrivateFile
     /// <summary>
     /// Replace the file in one step. The content goes to a temporary file in the same directory,
     /// which has restricted access from the moment it is created. When the file can't be replaced,
-    /// for example because it is a mount point, the existing file is updated in place.
+    /// for example because it is a mount point, the existing file is updated in place. Tokens are only written
+    /// in place to a file that the current user owns. Without tokens, removing the old content matters most,
+    /// so that is done in place after any failure, also when the disk is full.
     /// </summary>
-    public static async Task WriteAsync(string path, ReadOnlyMemory<byte> content)
+    public static async Task WriteAsync(string path, ReadOnlyMemory<byte> content, bool containsTokens)
     {
         var target = ResolvePath(path);
         CreateDirectory(Path.GetDirectoryName(target)!);
@@ -28,9 +30,38 @@ internal static class PrivateFile
         DeleteTemporaryFiles(target, DateTime.UtcNow - StaleAge);
 
         var exists = File.Exists(target);
-        var keepsOwner = !exists || !IsOwnedByAnotherUser(target);
-        if (!keepsOwner || !await TryReplaceAsync(target, content, canUpdateInPlace: exists))
-            await UpdateInPlaceAsync(target, content);
+        if (!exists || !MustKeepOwner(target))
+        {
+            try
+            {
+                await ReplaceAsync(target, content);
+                return;
+            }
+            catch (Exception ex) when (exists && ex is (IOException or UnauthorizedAccessException))
+            {
+                if (containsTokens && (!IsReplacingBlocked(ex) || IsOwnedByAnotherUser(target)))
+                    throw;
+            }
+        }
+
+        await UpdateInPlaceAsync(target, content);
+    }
+
+    /// <summary>
+    /// Whether the directory or a mount prevents replacing the file, while updating it in place can work.
+    /// Unix only. Other problems, such as a full disk, are not included.
+    /// </summary>
+    internal static bool IsReplacingBlocked(Exception exception)
+    {
+        const int Busy = 16; // EBUSY, a mount point
+        const int CrossDevice = 18; // EXDEV
+        const int ReadOnlyFileSystem = 30; // EROFS
+
+        if (OperatingSystem.IsWindows())
+            return false;
+
+        return exception is UnauthorizedAccessException
+            || exception.HResult is Busy or CrossDevice or ReadOnlyFileSystem;
     }
 
     /// <summary>
@@ -115,7 +146,7 @@ internal static class PrivateFile
                 var target = ResolvePath(path);
 
                 // Do not leave a lock file that the owner of the configuration can't open.
-                var mayCreate = !File.Exists(target) || !IsOwnedByAnotherUser(target);
+                var mayCreate = !File.Exists(target) || !MustKeepOwner(target);
                 var options = new FileStreamOptions
                 {
                     Mode = mayCreate ? FileMode.OpenOrCreate : FileMode.Open,
@@ -212,40 +243,20 @@ internal static class PrivateFile
     }
 
     /// <summary>
-    /// Returns false when the file has to be updated in place. A failure while the content is written,
-    /// such as a full disk, is thrown: the existing file is still intact then.
+    /// The existing file stays intact when this fails.
     /// </summary>
-    private static async Task<bool> TryReplaceAsync(string target, ReadOnlyMemory<byte> content, bool canUpdateInPlace)
+    private static async Task ReplaceAsync(string target, ReadOnlyMemory<byte> content)
     {
         var temporaryPath = $"{target}.keydral-{Guid.NewGuid():N}.tmp";
         try
         {
-            FileStream stream;
-            try
-            {
-                stream = CreateNew(temporaryPath);
-            }
-            catch (Exception ex) when (canUpdateInPlace && ex is (IOException or UnauthorizedAccessException))
-            {
-                return false;
-            }
-
-            await using (stream)
+            await using (var stream = CreateNew(temporaryPath))
             {
                 await stream.WriteAsync(content);
                 stream.Flush(flushToDisk: true);
             }
 
-            try
-            {
-                File.Move(temporaryPath, target, overwrite: true);
-            }
-            catch (Exception ex) when (canUpdateInPlace && ex is (IOException or UnauthorizedAccessException))
-            {
-                return false;
-            }
-
-            return true;
+            File.Move(temporaryPath, target, overwrite: true);
         }
         finally
         {
@@ -389,8 +400,14 @@ internal static class PrivateFile
     }
 
     /// <summary>
-    /// Replacing a file gives it to the current user, for example root when the CLI runs through sudo.
-    /// When the owner can't be read, root is assumed not to own the file.
+    /// Replacing a file gives it to the current user. When the CLI runs as root, for example through sudo,
+    /// the file has to stay with its owner.
+    /// </summary>
+    private static bool MustKeepOwner(string path) =>
+        Environment.IsPrivilegedProcess && IsOwnedByAnotherUser(path);
+
+    /// <summary>
+    /// Always false on Windows. When the owner can't be read, the file is assumed to belong to another user.
     /// </summary>
     private static bool IsOwnedByAnotherUser(string path)
     {
@@ -411,7 +428,7 @@ internal static class PrivateFile
             // Only Linux has statx.
         }
 
-        return Environment.IsPrivilegedProcess;
+        return true;
     }
 
     [DllImport("libc")]

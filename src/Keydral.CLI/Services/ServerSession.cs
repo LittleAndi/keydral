@@ -10,22 +10,21 @@ internal static class ServerSession
 {
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
-    // A redirect is reported as a failure, and the token is never sent on to another address.
-    private static readonly HttpClient NoRedirectHttpClient =
-        new(new SocketsHttpHandler { AllowAutoRedirect = false });
-
     /// <summary>
-    /// Revoke a refresh token, which ends its session.
+    /// Revoke a refresh token of the given session, which ends it.
     /// Returns null on success, or the reason why the session could not be ended.
     /// </summary>
     public static async Task<string?> TryRevokeAsync(
         CliConfig config, string refreshToken, HttpClient? httpClient = null, TimeSpan? timeout = null)
     {
+        if (!config.IsSessionServer())
+            return "the login was not made with the Keycloak server and realm in the configuration";
+
         using var cancellation = new CancellationTokenSource(timeout ?? DefaultTimeout);
         try
         {
             var authService = new AuthenticationService(
-                config.KeycloakUrl, config.Realm, config.ClientId, httpClient ?? NoRedirectHttpClient);
+                config.KeycloakUrl, config.Realm, config.ClientId, httpClient);
             await authService.RevokeRefreshTokenAsync(refreshToken, cancellation.Token);
             return null;
         }

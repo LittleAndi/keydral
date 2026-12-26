@@ -48,7 +48,7 @@ public class LoginCommand
             var userId = claims.ContainsKey("sub") ?
                 (string)claims["sub"] : string.Empty;
 
-            var warnings = await SaveLoginAsync(tokenResponse, username, userId);
+            var warnings = await SaveLoginAsync(config, tokenResponse, username, userId);
 
             AnsiConsole.MarkupLine("");
             AnsiConsole.MarkupLine("[bold green]✓ Login successful![/]");
@@ -96,16 +96,37 @@ public class LoginCommand
 
     /// <summary>
     /// Store the new tokens, then end the previous session. The login has succeeded once the tokens are stored,
-    /// so later problems are returned as warnings.
+    /// so later problems are returned as warnings. If they can't be stored, the new session is ended.
     /// </summary>
-    internal async Task<IReadOnlyList<string>> SaveLoginAsync(TokenResponse tokenResponse, string username, string userId)
+    /// <param name="config">The configuration that the login was made with.</param>
+    internal async Task<IReadOnlyList<string>> SaveLoginAsync(
+        CliConfig config, TokenResponse tokenResponse, string username, string userId)
     {
-        var previous = await _configManager.UpdateTokenAsync(
-            tokenResponse.AccessToken,
-            tokenResponse.RefreshToken,
-            tokenResponse.ExpiresIn,
-            username,
-            userId);
+        CliConfig previous;
+        try
+        {
+            previous = await _configManager.UpdateTokenAsync(
+                tokenResponse.AccessToken,
+                tokenResponse.RefreshToken,
+                tokenResponse.ExpiresIn,
+                username,
+                userId,
+                config.GetServer());
+        }
+        catch (InvalidOperationException)
+        {
+            // Keep a session that the stored login may still use.
+            var isNewSession = !config.HasSession()
+                || ServerSession.IsSame(config.AccessToken, tokenResponse.AccessToken) == false;
+            if (isNewSession && !string.IsNullOrWhiteSpace(tokenResponse.RefreshToken))
+            {
+                var newSession = config.WithoutSession();
+                newSession.SessionServer = config.GetServer();
+                await ServerSession.TryRevokeAsync(newSession, tokenResponse.RefreshToken);
+            }
+
+            throw;
+        }
 
         var warnings = new List<string>();
         if (!_configManager.IsFilePrivate())

@@ -30,6 +30,12 @@ internal static class CommandAuthentication
     private static async Task<CliConfig> RefreshAsync(
         ConfigManager configManager, CliConfig config, string refreshToken)
     {
+        if (!config.IsSessionServer())
+        {
+            throw new InvalidOperationException(
+                "Your login was not made with the Keycloak server and realm in the configuration. Please run: keydral login");
+        }
+
         TokenResponse tokenResponse;
         bool stored;
         CliConfig current;
@@ -52,8 +58,16 @@ internal static class CommandAuthentication
         // Another command changed the stored login in the meantime, so the new tokens are dropped.
         // If that command refreshed the same session, its tokens are used. Revoking would end them too.
         var loggedOut = !current.HasSession();
-        if (!loggedOut && ServerSession.IsSame(current.AccessToken, tokenResponse.AccessToken) != false)
+        var isSame = loggedOut ? false : ServerSession.IsSame(current.AccessToken, tokenResponse.AccessToken);
+        if (isSame == true)
             return current;
+
+        if (isSame is null)
+        {
+            throw new InvalidOperationException(
+                "Your login changed while this command was running, and its session in Keycloak may still be active. " +
+                "Please run the command again.");
+        }
 
         await ServerSession.TryRevokeAsync(config, tokenResponse.RefreshToken ?? refreshToken);
         throw new InvalidOperationException(loggedOut
