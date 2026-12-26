@@ -141,6 +141,42 @@ public class AuthenticationServiceTests
         // Assert
         Assert.False(isInGroup);
     }
+
+    [Fact]
+    public void HasRole_WithOtherCase_ReturnsFalse()
+    {
+        // Arrange
+        var userContext = new UserContext
+        {
+            Id = "user-123",
+            Username = "john",
+            RealmRoles = new List<string> { "Admin" }
+        };
+
+        // Act
+        var result = _authenticationService.HasRole(userContext, "admin");
+
+        // Assert
+        Assert.False(result);
+    }
+
+    [Fact]
+    public void IsInGroup_WithOtherCase_ReturnsFalse()
+    {
+        // Arrange
+        var userContext = new UserContext
+        {
+            Id = "user-123",
+            Username = "john",
+            Groups = new List<string> { "Team-A" }
+        };
+
+        // Act
+        var result = _authenticationService.IsInGroup(userContext, "team-a");
+
+        // Assert
+        Assert.False(result);
+    }
 }
 
 /// <summary>

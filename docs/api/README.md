@@ -21,6 +21,8 @@ curl -H "Authorization: Bearer <token>" \
   http://localhost:5001/api/secrets
 ```
 
+The API accepts only access tokens for a user that were issued by the configured realm (`Keycloak:Url` and `Keycloak:Realm`), have the audience `keydral-api`, and are signed with a public-key algorithm (RSA or ECDSA). ID tokens, refresh tokens and tokens without `sub` or `preferred_username` are rejected with `401`.
+
 Obtain a token using the CLI:
 
 ```bash
@@ -411,7 +413,7 @@ A request is allowed when at least one enabled Allow matches the user, the secre
 
 Names must match exactly, including case, and cannot contain wildcards. Any other prefix is rejected.
 
-**Groups:** Keycloak does not send groups unless you add a Group Membership mapper with the claim name `groups`. Without it, `group:` policies match nobody, **including Deny policies**. Turn on **Full group path**, so that groups with the same name under different parents stay distinct. Add the mapper to the client or to a *default* client scope: with an *optional* scope, a client can choose to leave the groups out. Membership of a subgroup does not count as membership of its parent.
+**Groups:** The included realm sends the user's groups with their full path. A realm that was created before this was added, or by hand, does not: see [Update an Existing Realm](../SETUP.md#update-an-existing-realm). Without the groups, `group:` policies match nobody, **including Deny policies**. In your own realm, add a Group Membership mapper with the claim name `groups` and **Full group path** on, so that groups with the same name under different parents stay distinct. Add it to the client or to a *default* client scope: with an *optional* scope, a client can choose to leave the groups out. Membership of a subgroup does not count as membership of its parent.
 
 ---
 

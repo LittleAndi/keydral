@@ -163,7 +163,8 @@ affinity:
 
 env:
   ASPNETCORE_ENVIRONMENT: Production
-  KEYCLOAK_AUTHORITY: https://keycloak.example.com/realms/master
+  Keycloak__Url: https://keycloak.example.com
+  Keycloak__Realm: keydral
 
 secrets:
   ASPNETCORE_URLS: https://+:443
@@ -287,7 +288,8 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: https://+:443;http://+:80
-      KEYCLOAK_AUTHORITY: https://keycloak.example.com/realms/master
+      Keycloak__Url: https://keycloak.example.com
+      Keycloak__Realm: keydral
       DATABASE_PASSWORD: ${DATABASE_PASSWORD}
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
     volumes:
@@ -340,6 +342,14 @@ docker-compose -f docker-compose.prod.yml ps
 ---
 
 ## Security Configuration
+
+### Keycloak Realm
+
+- Import [keydral-realm.json](../src/Keydral.AppHost/realm/keydral-realm.json) as a new realm. It has no users: see [First User, Roles and Policies](SETUP.md#first-user-roles-and-policies).
+- An import does not change a realm that already exists. When you upgrade Keydral, follow [Update an Existing Realm](SETUP.md#update-an-existing-realm).
+- Set `Keycloak:Url` to the public HTTPS address of Keycloak, without a slash at the end. The API accepts only tokens whose issuer is `<Keycloak:Url>/realms/<Keycloak:Realm>` or the issuer that Keycloak reports at that address. Outside Development, the API requires HTTPS for it.
+- Set `keycloak_url` in the CLI configuration to the same address.
+- Keycloak must sign access tokens with an RSA or ECDSA algorithm (its default is `RS256`). EdDSA is not supported.
 
 ### TLS/HTTPS
 
@@ -643,6 +653,8 @@ This query is slightly stricter than the API: it also lists partial action wildc
 
 Correct, disable or delete invalid policies with `/api/policies`. That needs the `secret-admin` role and does not depend on policies, so a Deny cannot lock administrators out of it.
 
+Role names must match exactly, including case: a role written as `Secret-Admin` no longer counts as `secret-admin`.
+
 ### Upgrading: Audit Entries
 
 [What is recorded](api/README.md#what-is-recorded) describes the audit entries. There is no database migration, and existing entries are not changed. Check the following when you upgrade:
@@ -865,10 +877,9 @@ DATABASE_PROVIDER=postgres      # or sqlite for dev
 #### Keycloak (OIDC)
 
 ```
-KEYCLOAK_URL=http(s)://keycloak-host:8080
-KEYCLOAK_REALM=keydral
-KEYCLOAK_CLIENT_ID=keydral-api
-KEYCLOAK_CLIENT_SECRET=<secret>
+Keycloak__Url=https://keycloak-host        # the address in the tokens' issuer, without a slash at the end
+Keycloak__Realm=keydral
+Keycloak__ClientId=keydral-api             # the audience that access tokens must have
 ```
 
 #### Encryption

@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
-using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authentication;
 using Moq;
 using Keydral.Storage;
@@ -11,7 +10,6 @@ using Keydral.Encryption.Extensions;
 using Keydral.Encryption.Configuration;
 using Keydral.API.Tests.Utilities;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.IdentityModel.Tokens;
 using Keydral.Core.Authorization;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging;
@@ -75,24 +73,6 @@ public class KeydralApiFactory : WebApplicationFactory<Program>
                 d => d.ServiceType == typeof(ApplicationDbContext));
             if (dbContextDescriptor != null)
                 services.Remove(dbContextDescriptor);
-
-            // Configure JWT Bearer for testing: no HTTPS required, and Authority must include
-            // the realm path (/realms/keydral) because Keycloak scopes its OIDC discovery
-            // endpoint under the realm — <Authority>/.well-known/openid-configuration
-            services.Configure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, options =>
-            {
-                options.RequireHttpsMetadata = false;
-                options.Authority = null;
-                options.MetadataAddress = null!;
-                options.TokenValidationParameters = new TokenValidationParameters
-                {
-                    ValidateIssuerSigningKey = true,
-                    IssuerSigningKey = TestJwtTokenFactory.SigningKey,
-                    ValidateIssuer = false,
-                    ValidateAudience = false,
-                    ValidateLifetime = false,
-                };
-            });
 
             // Replace real encryption service with test encryption using a test master key
             // This ensures encryption is properly tested, not mocked away

@@ -110,9 +110,9 @@ The `keydral` realm is automatically imported with pre-configured:
 
 - **Clients**: `keydral-api` (bearer-only), `keydral-cli` (device flow)
 - **Roles**: `secret-reader`, `secret-writer`, `secret-admin`
-- **Users**: Use the admin console to create test users
+- **Users**: none. See [First User, Roles and Policies](#first-user-roles-and-policies)
 
-If you need to customize the realm, edit [src/Keydral.AppHost/realm/keydral-realm.json](../src/Keydral.AppHost/realm/keydral-realm.json) and restart Aspire.
+The realm file [src/Keydral.AppHost/realm/keydral-realm.json](../src/Keydral.AppHost/realm/keydral-realm.json) is only imported when the realm doesn't exist yet. Changes to the file do not reach an existing `keydral-keycloak-data` volume. If your volume is from an older version, see [Update an Existing Realm](#update-an-existing-realm).
 
 ### Stop Services
 
@@ -553,6 +553,88 @@ dotnet test /p:CollectCoverage=true
 # Requires API running (from Step 5)
 dotnet test tests/Keydral.API.Tests/Keydral.API.Tests.csproj
 ```
+
+---
+
+## First User, Roles and Policies
+
+The realm has no users, and Keydral has no policies. Until you add both, nobody can log in or use a secret.
+
+### Create the First User
+
+1. Open the Keycloak admin console and switch to the `keydral` realm.
+2. **Users** → **Create new user**. Fill in username, email, first name and last name, or Keycloak asks for the missing ones at the first login.
+3. **Credentials** tab → **Set password**. Leave **Temporary** on if somebody else will use the account.
+4. **Role mapping** tab → **Assign role** → **Realm roles** → `secret-admin`.
+
+### What the Roles Do
+
+| Role | Gives access to |
+| ---- | --------------- |
+| `secret-admin` | Policies and the audit log. **Not** secrets |
+| `secret-reader`, `secret-writer` | Nothing until a policy names them |
+
+Access to secrets comes only from policies, for administrators too. A policy can apply to a role, a group, a user ID or everyone. See [Policy rules](api/README.md#policy-rules).
+
+### Log In
+
+The CLI must use the same Keycloak address as the API, including `http` or `https`. Its default is `http://localhost:8080`. With Aspire and a trusted development certificate, Keycloak uses `https`. Set the address in the [CLI configuration file](#where-the-cli-stores-your-login) before you log in. Create the file if it doesn't exist:
+
+```json
+{ "keycloak_url": "https://localhost:8080" }
+```
+
+Then run `keydral login`, open the address it shows and approve the login. Password login is turned off for the CLI's client.
+
+### Create the First Policies
+
+Policies are managed through the API by a user with `secret-admin`. This example lets everyone with the role `secret-writer` use all secrets. The token is the one that `keydral login` stored. It is valid for five minutes, and any CLI command that contacts the API renews it.
+
+Linux (on macOS, change the path to the configuration file):
+
+```bash
+TOKEN=$(jq -r .access_token ~/.config/keydral/config.json)
+curl -X POST https://localhost:5001/api/policies \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"writers","principal":"role:secret-writer","resourcePattern":"/secrets/**","effect":"Allow","actions":"secrets:*","isEnabled":true}'
+```
+
+PowerShell 7 on Windows:
+
+```powershell
+$token = (Get-Content "$env:APPDATA/keydral/config.json" | ConvertFrom-Json).access_token
+$policy = @{ name = "writers"; principal = "role:secret-writer"; resourcePattern = "/secrets/**"; effect = "Allow"; actions = "secrets:*"; isEnabled = $true }
+Invoke-RestMethod https://localhost:5001/api/policies -Method Post -Headers @{ Authorization = "Bearer $token" } -ContentType application/json -Body ($policy | ConvertTo-Json)
+```
+
+Then assign `secret-writer` to the users who need it. New roles and groups apply from the user's next access token, within five minutes or after a new login.
+
+---
+
+## Update an Existing Realm
+
+Keycloak does not import a realm that already exists. If yours was created from an older version of the realm file, or by hand, change it in the admin console. Without the first step, the API answers `401` to every request.
+
+**Review your policies first.** `group:` policies that matched nobody start to apply when you add the groups mapper in step 2, both Allow and Deny.
+
+In the `keydral` realm, open **Clients** → `keydral-cli`:
+
+1. **Client scopes** tab → `keydral-cli-dedicated` → **Add mapper** (or **Configure a new mapper**) → **By configuration** → **Audience**:
+   - **Name**: `keydral-api audience`
+   - **Included Client Audience**: `keydral-api`
+   - **Add to ID token**: off
+   - **Add to access token**: on
+2. In the same place, add a **Group Membership** mapper:
+   - **Name**: `groups`
+   - **Token Claim Name**: `groups`
+   - **Full group path**: on
+   - **Add to ID token**: off
+   - **Add to access token**: on
+   - **Add to userinfo**: off
+3. **Client scopes** tab: remove the optional scope `microprofile-jwt`. It would add the user's role names to the `groups` claim. The CLI uses none of the optional scopes, so you can remove them all, as the realm file does. Keep the default scopes.
+4. **Settings** tab → **Capability config**: turn **Direct access grants** off and keep **OAuth 2.0 Device Authorization Grant** on. Save.
+
+Then log in again with `keydral login`.
 
 ---
 

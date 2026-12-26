@@ -31,4 +31,8 @@
     <ProjectReference Include="..\..\src\Keydral.API\Keydral.API.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="..\..\src\Keydral.AppHost\realm\keydral-realm.json" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+
 </Project>

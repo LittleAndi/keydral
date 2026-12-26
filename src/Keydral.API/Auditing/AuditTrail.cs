@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -243,7 +242,7 @@ public sealed class AuditTrail
             return (null, null);
 
         return (
-            (principal.FindFirst("sub") ?? principal.FindFirst(ClaimTypes.NameIdentifier))?.Value,
+            principal.FindFirst("sub")?.Value,
             principal.FindFirst("preferred_username")?.Value ?? principal.Identity.Name);
     }
 

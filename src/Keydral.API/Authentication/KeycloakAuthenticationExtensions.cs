@@ -3,7 +3,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.IdentityModel.Tokens;
-using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using Keydral.Core.Authentication;
 
 namespace Keydral.API.Authentication;
 
@@ -64,6 +65,23 @@ public class KeycloakOptions
 public static class KeycloakAuthenticationExtensions
 {
     /// <summary>
+    /// Value of the "typ" claim in Keycloak's access tokens. ID tokens, refresh tokens and tokens that are bound
+    /// to a key (DPoP) have other values. The "typ" header cannot be used: it is "JWT" for all of them.
+    /// </summary>
+    private const string AccessTokenType = "Bearer";
+
+    /// <summary>
+    /// The public-key algorithms that both Keycloak and .NET support. Unsigned tokens and shared-secret
+    /// algorithms (HMAC), which Keycloak uses for refresh tokens, are not accepted.
+    /// </summary>
+    private static readonly string[] SigningAlgorithms =
+    [
+        SecurityAlgorithms.RsaSha256, SecurityAlgorithms.RsaSha384, SecurityAlgorithms.RsaSha512,
+        SecurityAlgorithms.RsaSsaPssSha256, SecurityAlgorithms.RsaSsaPssSha384, SecurityAlgorithms.RsaSsaPssSha512,
+        SecurityAlgorithms.EcdsaSha256, SecurityAlgorithms.EcdsaSha384, SecurityAlgorithms.EcdsaSha512
+    ];
+
+    /// <summary>
     /// Add Keycloak OIDC authentication using JWT bearer tokens.
     /// </summary>
     public static IServiceCollection AddKeycloakAuthentication(
@@ -89,6 +107,9 @@ public static class KeycloakAuthenticationExtensions
             options.Audience = keycloakOptions.ClientId;
             options.MetadataAddress = keycloakOptions.GetDiscoveryUrl();
 
+            // Keep the claim names of the token, such as "sub". The rest of the API looks for those.
+            options.MapInboundClaims = false;
+
             // Require HTTPS in production; allow HTTP in development (Keycloak start-dev has no TLS)
             options.RequireHttpsMetadata = !environment.IsDevelopment();
 
@@ -99,6 +120,9 @@ public static class KeycloakAuthenticationExtensions
                 ValidateAudience = true,
                 ValidateLifetime = true,
                 ValidateIssuerSigningKey = true,
+                RequireSignedTokens = true,
+                RequireExpirationTime = true,
+                ValidAlgorithms = SigningAlgorithms,
 
                 // Issuer URL must match Keycloak realm
                 ValidIssuer = $"{keycloakOptions.Url}/realms/{keycloakOptions.Realm}",
@@ -109,7 +133,6 @@ public static class KeycloakAuthenticationExtensions
                 // Allow some clock skew for server time differences
                 ClockSkew = TimeSpan.FromSeconds(60),
 
-                // Disable name claim mapping to preserve original JWT claims
                 NameClaimType = "preferred_username",
             };
 
@@ -124,9 +147,20 @@ public static class KeycloakAuthenticationExtensions
                 },
                 OnTokenValidated = context =>
                 {
-                    // Token validation successful - claims are now available in User context
-                    var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<JwtBearerEvents>>();
-                    logger.LogDebug("JWT token validated for user: {User}", context.Principal?.FindFirst("preferred_username")?.Value ?? "unknown");
+                    var services = context.HttpContext.RequestServices;
+                    var logger = services.GetRequiredService<ILogger<JwtBearerEvents>>();
+
+                    // The signature, issuer, audience and lifetime are valid. Check that it is an access token for a user.
+                    var error = GetAccessTokenError(
+                        context.Principal!, services.GetRequiredService<IAuthenticationService>());
+                    if (error != null)
+                    {
+                        logger.LogWarning("JWT authentication failed: {Message}", error);
+                        context.Fail(error);
+                        return Task.CompletedTask;
+                    }
+
+                    logger.LogDebug("JWT token validated for user: {User}", context.Principal?.Identity?.Name);
                     return Task.CompletedTask;
                 }
             };
@@ -148,5 +182,15 @@ public static class KeycloakAuthenticationExtensions
         services.AddSingleton(keycloakOptions);
 
         return services;
+    }
+
+    private static string? GetAccessTokenError(ClaimsPrincipal principal, IAuthenticationService authenticationService)
+    {
+        if (principal.FindFirst("typ")?.Value != AccessTokenType)
+            return "The token is not an access token";
+
+        return authenticationService.ExtractUserContext(principal) == null
+            ? "The token has no user ID (sub) or username (preferred_username)"
+            : null;
     }
 }

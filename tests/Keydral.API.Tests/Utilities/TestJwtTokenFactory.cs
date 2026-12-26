@@ -31,6 +31,7 @@ internal static class TestJwtTokenFactory
         {
             new(JwtRegisteredClaimNames.Sub, userId),
             new("preferred_username", userId),
+            new("typ", "Bearer"),
         };
 
         if (roles.Length > 0)
