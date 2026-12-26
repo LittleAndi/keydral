@@ -134,6 +134,11 @@ public class SecretListItemResponse
     public DateTime UpdatedAt { get; set; }
 
     /// <summary>
+    /// Who created the secret.
+    /// </summary>
+    public string? CreatedBy { get; set; }
+
+    /// <summary>
     /// Tags associated with the secret.
     /// </summary>
     public string? Tags { get; set; }

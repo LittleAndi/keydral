@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Keydral.Storage.Entities;
 
@@ -8,6 +9,9 @@ namespace Keydral.Storage.Repositories;
 /// </summary>
 public class SecretRepository : Repository<Secret>, ISecretRepository
 {
+    // Without an explicit escape character Npgsql emits ESCAPE '', which disables backslash escaping.
+    private const string LikeEscape = @"\";
+
     /// <summary>
     /// Constructor.
     /// </summary>
@@ -34,6 +38,105 @@ public class SecretRepository : Repository<Secret>, ISecretRepository
             .Where(s => !s.IsDeleted)
             .OrderBy(s => s.Name)
             .ToListAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Get non-deleted secrets matching advanced search filters.
+    /// </summary>
+    public async Task<IEnumerable<Secret>> GetSecretsFilteredAsync(
+        string? query,
+        string? namePattern,
+        string? description,
+        IReadOnlyCollection<string>? tags,
+        DateTime? createdAfter,
+        DateTime? createdBefore,
+        DateTime? updatedAfter,
+        DateTime? updatedBefore,
+        string? createdBy,
+        CancellationToken cancellationToken = default)
+    {
+        return await BuildFilteredQuery(query, namePattern, description, tags, createdAfter, createdBefore, updatedAfter, updatedBefore, createdBy)
+            .ToListAsync(cancellationToken);
+    }
+
+    internal IQueryable<Secret> BuildFilteredQuery(
+        string? query,
+        string? namePattern,
+        string? description,
+        IReadOnlyCollection<string>? tags,
+        DateTime? createdAfter,
+        DateTime? createdBefore,
+        DateTime? updatedAfter,
+        DateTime? updatedBefore,
+        string? createdBy)
+    {
+        var secretQuery = Context.Secrets
+            .AsNoTracking()
+            .Where(secret => !secret.IsDeleted);
+
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var term in terms)
+            {
+                var searchPattern = BuildContainsPattern(term);
+                secretQuery = secretQuery.Where(secret =>
+                    EF.Functions.ILike(secret.Name, searchPattern, LikeEscape)
+                    || (secret.Description != null && EF.Functions.ILike(secret.Description, searchPattern, LikeEscape))
+                    || (secret.Tags != null && EF.Functions.ILike(secret.Tags, searchPattern, LikeEscape)));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(namePattern))
+        {
+            secretQuery = secretQuery.Where(secret => EF.Functions.ILike(secret.Name, BuildWildcardLikePattern(namePattern), LikeEscape));
+        }
+
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            secretQuery = secretQuery.Where(secret =>
+                secret.Description != null && EF.Functions.ILike(secret.Description, BuildContainsPattern(description), LikeEscape));
+        }
+
+        if (tags is { Count: > 0 })
+        {
+            foreach (var tag in tags.Where(tag => !string.IsNullOrWhiteSpace(tag)))
+            {
+                // Whole tag between commas, ignoring whitespace around the separators but not inside the tag.
+                var exactTagPattern = $@"(^|,)\s*{Regex.Escape(tag.Trim())}\s*(,|$)";
+                secretQuery = secretQuery.Where(secret =>
+                    secret.Tags != null
+                    && Regex.IsMatch(secret.Tags, exactTagPattern, RegexOptions.IgnoreCase));
+            }
+        }
+
+        if (createdAfter.HasValue)
+        {
+            secretQuery = secretQuery.Where(secret => secret.CreatedAt >= createdAfter.Value);
+        }
+
+        if (createdBefore.HasValue)
+        {
+            secretQuery = secretQuery.Where(secret => secret.CreatedAt <= createdBefore.Value);
+        }
+
+        if (updatedAfter.HasValue)
+        {
+            secretQuery = secretQuery.Where(secret => secret.UpdatedAt >= updatedAfter.Value);
+        }
+
+        if (updatedBefore.HasValue)
+        {
+            secretQuery = secretQuery.Where(secret => secret.UpdatedAt <= updatedBefore.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(createdBy))
+        {
+            secretQuery = secretQuery.Where(secret =>
+                secret.CreatedBy != null && EF.Functions.ILike(secret.CreatedBy, BuildContainsPattern(createdBy), LikeEscape));
+        }
+
+        return secretQuery.OrderByDescending(secret => secret.UpdatedAt);
     }
 
     /// <summary>
@@ -125,5 +228,20 @@ public class SecretRepository : Repository<Secret>, ISecretRepository
                      (s.UpdatedAt >= from && s.UpdatedAt <= to)))
             .OrderByDescending(s => s.CreatedAt)
             .ToListAsync(cancellationToken);
+    }
+
+    private static string BuildContainsPattern(string value) => $"%{EscapeLikeFragment(value.Trim())}%";
+
+    private static string BuildWildcardLikePattern(string value)
+    {
+        return EscapeLikeFragment(value.Trim()).Replace("*", "%");
+    }
+
+    private static string EscapeLikeFragment(string value)
+    {
+        return value
+            .Replace(@"\", @"\\", StringComparison.Ordinal)
+            .Replace("%", @"\%", StringComparison.Ordinal)
+            .Replace("_", @"\_", StringComparison.Ordinal);
     }
 }

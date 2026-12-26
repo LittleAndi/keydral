@@ -8,6 +8,9 @@ namespace Keydral.Storage.Repositories;
 /// </summary>
 public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
 {
+    // Without an explicit escape character Npgsql emits ESCAPE '', which disables backslash escaping.
+    private const string LikeEscape = @"\";
+
     /// <summary>
     /// Constructor.
     /// </summary>
@@ -134,22 +137,20 @@ public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
     /// Get filtered and paginated audit logs.
     /// </summary>
     public async Task<(IEnumerable<AuditLog> logs, int totalCount)> GetAuditLogsFilteredAsync(
-        string? actor, string? action, string? resourceId, string? result,
+        string? query,
+        string? actor,
+        string? action,
+        string? resourceType,
+        string? resourceId,
+        string? result,
+        DateTime? fromDate,
+        DateTime? toDate,
         int pageNumber, int pageSize, CancellationToken cancellationToken = default)
     {
-        var query = Context.AuditLogs.AsQueryable();
+        var auditLogQuery = BuildFilteredQuery(query, actor, action, resourceType, resourceId, result, fromDate, toDate);
 
-        if (!string.IsNullOrWhiteSpace(actor))
-            query = query.Where(a => a.Actor.Contains(actor));
-        if (!string.IsNullOrWhiteSpace(action))
-            query = query.Where(a => a.Action == action);
-        if (!string.IsNullOrWhiteSpace(resourceId))
-            query = query.Where(a => a.ResourceId == resourceId);
-        if (!string.IsNullOrWhiteSpace(result))
-            query = query.Where(a => a.Result == result);
-
-        var totalCount = await query.CountAsync(cancellationToken);
-        var logs = await query
+        var totalCount = await auditLogQuery.CountAsync(cancellationToken);
+        var logs = await auditLogQuery
             .OrderByDescending(a => a.Timestamp)
             .Skip((pageNumber - 1) * pageSize)
             .Take(pageSize)
@@ -158,11 +159,73 @@ public class AuditLogRepository : Repository<AuditLog>, IAuditLogRepository
         return (logs, totalCount);
     }
 
+    internal IQueryable<AuditLog> BuildFilteredQuery(
+        string? query,
+        string? actor,
+        string? action,
+        string? resourceType,
+        string? resourceId,
+        string? result,
+        DateTime? fromDate,
+        DateTime? toDate)
+    {
+        var auditLogQuery = Context.AuditLogs
+            .AsNoTracking()
+            .AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            var terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var term in terms)
+            {
+                var searchPattern = BuildContainsPattern(term);
+                auditLogQuery = auditLogQuery.Where(log =>
+                    EF.Functions.ILike(log.Actor, searchPattern, LikeEscape)
+                    || EF.Functions.ILike(log.Action, searchPattern, LikeEscape)
+                    || EF.Functions.ILike(log.ResourceType, searchPattern, LikeEscape)
+                    || EF.Functions.ILike(log.ResourceId, searchPattern, LikeEscape)
+                    || EF.Functions.ILike(log.ResourceName, searchPattern, LikeEscape)
+                    || (log.ErrorMessage != null && EF.Functions.ILike(log.ErrorMessage, searchPattern, LikeEscape))
+                    || (log.Metadata != null && EF.Functions.ILike(log.Metadata, searchPattern, LikeEscape)));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(actor))
+            auditLogQuery = auditLogQuery.Where(log => EF.Functions.ILike(log.Actor, BuildContainsPattern(actor), LikeEscape));
+        if (!string.IsNullOrWhiteSpace(action))
+            auditLogQuery = auditLogQuery.Where(log => log.Action == action);
+        if (!string.IsNullOrWhiteSpace(resourceType))
+            auditLogQuery = auditLogQuery.Where(log => log.ResourceType == resourceType);
+        if (!string.IsNullOrWhiteSpace(resourceId))
+            auditLogQuery = auditLogQuery.Where(log => log.ResourceId == resourceId);
+        if (!string.IsNullOrWhiteSpace(result))
+            auditLogQuery = auditLogQuery.Where(log => log.Result == result);
+        if (fromDate.HasValue)
+            auditLogQuery = auditLogQuery.Where(log => log.Timestamp >= fromDate.Value);
+        if (toDate.HasValue)
+            auditLogQuery = auditLogQuery.Where(log => log.Timestamp <= toDate.Value);
+
+        return auditLogQuery;
+    }
+
     /// <summary>
     /// Add an audit log entry.
     /// </summary>
     public async Task<AuditLog> AddAuditLogAsync(AuditLog log, CancellationToken cancellationToken = default)
     {
         return await AddAsync(log, cancellationToken);
+    }
+
+    private static string BuildContainsPattern(string value)
+    {
+        return $"%{EscapeLikeFragment(value.Trim())}%";
+    }
+
+    private static string EscapeLikeFragment(string value)
+    {
+        return value
+            .Replace(@"\", @"\\", StringComparison.Ordinal)
+            .Replace("%", @"\%", StringComparison.Ordinal)
+            .Replace("_", @"\_", StringComparison.Ordinal);
     }
 }
