@@ -15,6 +15,12 @@ internal static class ConsoleText
     public static string Escape(string? text) => Markup.Escape(RemoveControlCharacters(text));
 
     /// <summary>
+    /// The same for text with several lines, which keeps its line breaks.
+    /// </summary>
+    public static string EscapeLines(string text) =>
+        string.Join(Environment.NewLine, text.ReplaceLineEndings("\n").Split('\n').Select(Escape));
+
+    /// <summary>
     /// Remove control characters, such as line breaks and escape, and invisible characters that change
     /// how the rest of the text is shown, such as those for the text direction.
     /// </summary>

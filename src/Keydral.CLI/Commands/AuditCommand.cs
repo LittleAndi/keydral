@@ -13,9 +13,16 @@ public class AuditCommand
     private readonly ConfigManager _configManager;
     private readonly string _operation;
     private readonly string[] _args;
+    private readonly IAnsiConsole _console;
 
     public AuditCommand(ConfigManager configManager, string operation, string[] args)
+        : this(configManager, operation, args, AnsiConsole.Console)
     {
+    }
+
+    internal AuditCommand(ConfigManager configManager, string operation, string[] args, IAnsiConsole console)
+    {
+        _console = console;
         _configManager = configManager;
         _operation = operation.ToLowerInvariant();
         _args = args;
@@ -100,7 +107,7 @@ public class AuditCommand
 
         if (result.Items.Count == 0)
         {
-            AnsiConsole.MarkupLine("[dim]No audit log entries found[/]");
+            _console.MarkupLine("[dim]No audit log entries found[/]");
             return;
         }
 
@@ -115,13 +122,13 @@ public class AuditCommand
         {
             table.AddRow(
                 auditLog.Timestamp.ToString("yyyy-MM-dd HH:mm:ss"),
-                Markup.Escape(auditLog.Action),
-                Markup.Escape(auditLog.Actor),
-                Markup.Escape($"{auditLog.ResourceType}:{auditLog.ResourceId}"),
-                Markup.Escape(auditLog.Result));
+                ConsoleText.Escape(auditLog.Action),
+                ConsoleText.Escape(auditLog.Actor),
+                ConsoleText.Escape($"{auditLog.ResourceType}:{auditLog.ResourceId}"),
+                ConsoleText.Escape(auditLog.Result));
         }
 
-        AnsiConsole.Write(table);
+        _console.Write(table);
     }
 
     private static string ReadRequiredValue(string[] args, ref int index, string optionName)

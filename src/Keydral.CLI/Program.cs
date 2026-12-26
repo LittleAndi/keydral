@@ -70,7 +70,7 @@ try
             break;
 
         default:
-            AnsiConsole.MarkupLine($"[bold red]✗ Unknown command:[/] {Markup.Escape(command)}");
+            AnsiConsole.MarkupLine($"[bold red]✗ Unknown command:[/] {ConsoleText.Escape(command)}");
             ShowHelp();
             Environment.Exit(1);
             break;
@@ -81,7 +81,7 @@ catch (Exception ex)
     AnsiConsole.MarkupLine($"[bold red]✗ Error:[/] {ConsoleText.Escape(ex.Message)}");
     if (Environment.GetEnvironmentVariable("KEYDRAL_DEBUG") == "1")
     {
-        AnsiConsole.WriteException(ex);
+        AnsiConsole.MarkupLine(ConsoleText.EscapeLines(ex.ToString()));
     }
     Environment.Exit(1);
 }
