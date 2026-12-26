@@ -615,6 +615,8 @@ Then assign `secret-writer` to the users who need it. New roles and groups apply
 
 Keycloak does not import a realm that already exists. If yours was created from an older version of the realm file, or by hand, change it in the admin console. Without the first step, the API answers `401` to every request.
 
+**Review your policies first.** `group:` policies that matched nobody start to apply when you add the groups mapper in step 2, both Allow and Deny.
+
 In the `keydral` realm, open **Clients** → `keydral-cli`:
 
 1. **Client scopes** tab → `keydral-cli-dedicated` → **Add mapper** (or **Configure a new mapper**) → **By configuration** → **Audience**:
@@ -632,7 +634,7 @@ In the `keydral` realm, open **Clients** → `keydral-cli`:
 3. **Client scopes** tab: remove the optional scope `microprofile-jwt`. It would add the user's role names to the `groups` claim. The CLI uses none of the optional scopes, so you can remove them all, as the realm file does. Keep the default scopes.
 4. **Settings** tab → **Capability config**: turn **Direct access grants** off and keep **OAuth 2.0 Device Authorization Grant** on. Save.
 
-Then log in again with `keydral login`. Before step 2, review your policies: `group:` policies that matched nobody start to apply, both Allow and Deny.
+Then log in again with `keydral login`.
 
 ---
 

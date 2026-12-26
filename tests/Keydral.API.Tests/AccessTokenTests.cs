@@ -281,6 +281,7 @@ public class AccessTokenTests
 
     [Theory]
     [InlineData("secret-admin", HttpStatusCode.OK)]
+    [InlineData("Secret-Admin", HttpStatusCode.Forbidden)] // Another role: Keycloak role names are case-sensitive.
     [InlineData("secret-writer", HttpStatusCode.Forbidden)]
     [InlineData(null, HttpStatusCode.Forbidden)]
     public async Task AdministratorEndpoints_RequireTheRealmRole(string? role, HttpStatusCode expected)
@@ -292,8 +293,12 @@ public class AccessTokenTests
         else
             claims["realm_access"] = new { roles = new[] { role } };
 
-        Assert.Equal(expected, await GetAsync(factory, Sign(claims), "/api/policies"));
-        Assert.Equal(expected, await GetAsync(factory, Sign(claims), "/api/audit-logs"));
+        var token = Sign(claims);
+        Assert.Equal(expected, await GetAsync(factory, token, "/api/policies"));
+        Assert.Equal(expected, await GetAsync(factory, token, $"/api/policies/{factory.StoredPolicy.Id}"));
+        Assert.Equal(expected, await GetAsync(factory, token, "/api/audit-logs"));
+        Assert.Equal(expected, await GetAsync(factory, token, "/api/audit-logs/search"));
+        Assert.Equal(expected, await GetAsync(factory, token, "/api/search?q=action:READ"));
     }
 
     [Fact]

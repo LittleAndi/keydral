@@ -39,12 +39,12 @@ public class UserContext
     public List<string> Groups { get; set; } = new();
 
     /// <summary>
-    /// Determines if the user has a specific role.
+    /// Determines if the user has a specific role. Names must match exactly, including case, as in policies.
     /// </summary>
-    public bool HasRole(string role) => RealmRoles.Contains(role, StringComparer.OrdinalIgnoreCase);
+    public bool HasRole(string role) => RealmRoles.Contains(role, StringComparer.Ordinal);
 
     /// <summary>
-    /// Determines if the user is in a specific group.
+    /// Determines if the user is in a specific group. Names must match exactly, including case, as in policies.
     /// </summary>
-    public bool IsInGroup(string group) => Groups.Contains(group, StringComparer.OrdinalIgnoreCase);
+    public bool IsInGroup(string group) => Groups.Contains(group, StringComparer.Ordinal);
 }

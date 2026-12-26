@@ -653,6 +653,8 @@ This query is slightly stricter than the API: it also lists partial action wildc
 
 Correct, disable or delete invalid policies with `/api/policies`. That needs the `secret-admin` role and does not depend on policies, so a Deny cannot lock administrators out of it.
 
+Role names must match exactly, including case: a role written as `Secret-Admin` no longer counts as `secret-admin`.
+
 ### Upgrading: Audit Entries
 
 [What is recorded](api/README.md#what-is-recorded) describes the audit entries. There is no database migration, and existing entries are not changed. Check the following when you upgrade:
