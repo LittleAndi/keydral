@@ -46,7 +46,7 @@ There are three supported approaches:
    ```powershell
    New-Item -ItemType Directory -Force "$HOME/.keydral" | Out-Null
    $key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-   Set-Content -NoClobber "$HOME/.keydral/master.key" $key
+   $key | Out-File -NoClobber "$HOME/.keydral/master.key"
    $env:Encryption__MasterKeyFilePath = "$HOME/.keydral/master.key"
    ```
 
