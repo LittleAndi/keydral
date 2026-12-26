@@ -18,7 +18,8 @@ internal static class PrivateFile
     /// Replace the file in one step. The content goes to a temporary file in the same directory,
     /// which has restricted access from the moment it is created. When the file can't be replaced,
     /// for example because it is a mount point, the existing file is updated in place. Tokens are only written
-    /// in place to a file that the current user owns. Without tokens, removing the old content matters most,
+    /// in place to a file that the current user owns. Root is the exception: a file of another user stays with
+    /// its owner, so the tokens go into that user's file. Without tokens, removing the old content matters most,
     /// so that is done in place after any failure, also when the disk is full.
     /// </summary>
     public static async Task WriteAsync(string path, ReadOnlyMemory<byte> content, bool containsTokens)
@@ -407,7 +408,7 @@ internal static class PrivateFile
         Environment.IsPrivilegedProcess && IsOwnedByAnotherUser(path);
 
     /// <summary>
-    /// Always false on Windows. When the owner can't be read, the file is assumed to belong to another user.
+    /// Always false on Windows. When the owner can't be read, only root assumes that it is another user.
     /// </summary>
     private static bool IsOwnedByAnotherUser(string path)
     {
@@ -428,7 +429,7 @@ internal static class PrivateFile
             // Only Linux has statx.
         }
 
-        return true;
+        return Environment.IsPrivilegedProcess;
     }
 
     [DllImport("libc")]

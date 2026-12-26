@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Keydral.CLI.Services;
 
 namespace Keydral.CLI.Config;
 
@@ -30,7 +31,8 @@ public class CliConfig
     public DateTime? TokenExpiresAt { get; set; }
 
     /// <summary>
-    /// The server that issued the tokens. They are never sent to another one.
+    /// The Keycloak server and realm that issued the tokens. The refresh token is sent to no other server,
+    /// and the access token only goes to the configured API, while this is still the configured server.
     /// This is the address the CLI used, because the issuer in a token can differ from it behind a proxy.
     /// </summary>
     [JsonPropertyName("session_server")]
@@ -74,12 +76,13 @@ public class CliConfig
     /// <summary>
     /// The address of the configured server and realm.
     /// </summary>
-    internal string GetServer() => $"{KeycloakUrl.TrimEnd('/')}/realms/{Realm}";
+    internal string GetServer() => $"{KeycloakUrl?.TrimEnd('/')}/realms/{Realm}";
 
     /// <summary>
-    /// Whether the configured server issued the stored tokens. False when that was not recorded.
+    /// Whether the configured server issued the stored tokens.
+    /// Older CLI versions did not record the server, so the issuer in the access token is used for their logins.
     /// </summary>
-    internal bool IsSessionServer() => SessionServer == GetServer();
+    internal bool IsSessionServer() => (SessionServer ?? ServerSession.GetIssuer(AccessToken)) == GetServer();
 
     /// <summary>
     /// A copy with the same settings and no session data.

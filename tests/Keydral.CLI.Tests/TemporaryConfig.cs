@@ -50,6 +50,16 @@ internal sealed class TemporaryConfig : IDisposable
             ["user_id"] = "alice-id"
         }.ToJsonString());
 
+    /// <summary>
+    /// Change one value in the file. Null is stored as null, which the CLI treats as a missing value.
+    /// </summary>
+    public void SetValue(string key, string? value)
+    {
+        var json = ReadJson();
+        json[key] = value;
+        WriteRaw(json.ToJsonString());
+    }
+
     public JsonObject ReadJson() => JsonNode.Parse(File.ReadAllText(ConfigPath))!.AsObject();
 
     /// <summary>
@@ -99,11 +109,12 @@ internal sealed class TemporaryConfig : IDisposable
 
     /// <summary>
     /// An access token with a session id, as Keycloak issues it. It is not signed.
-    /// The issuer is not the address in the configuration, as can happen behind a proxy.
+    /// By default the issuer is not the address in the configuration, as can happen behind a proxy.
     /// </summary>
-    public static string CreateAccessToken(string sessionId) =>
+    public static string CreateAccessToken(
+        string sessionId, string issuer = "https://proxy.example/realms/custom-realm") =>
         new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
-            issuer: "https://proxy.example/realms/custom-realm", claims: [new Claim("sid", sessionId)]));
+            issuer: issuer, claims: [new Claim("sid", sessionId)]));
 
     public void Dispose() => Directory.Delete(Root, recursive: true);
 

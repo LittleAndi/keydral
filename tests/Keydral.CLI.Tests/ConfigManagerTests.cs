@@ -186,13 +186,17 @@ public class ConfigManagerTests
     }
 
     [Theory]
-    [InlineData("https://other.example/realms/custom-realm")]
-    [InlineData("")]
-    public async Task GetAuthenticatedConfigAsync_WithLoginFromOtherServer_DoesNotSendToken(string sessionServer)
+    [InlineData("https://other.example/realms/custom-realm", -60)]
+    [InlineData("https://other.example/realms/custom-realm", 300)]
+    [InlineData("", -60)]
+    [InlineData(null, 300)]
+    public async Task GetAuthenticatedConfigAsync_WithLoginFromOtherServer_DoesNotUseTokens(
+        string? sessionServer, int expiresInSeconds)
     {
         using var server = new StubServer(HttpStatusCode.OK, """{"access_token":"new-access","expires_in":300}""");
         using var config = new TemporaryConfig();
-        config.WriteLoggedIn(server.Url, expiresInSeconds: -60, sessionServer: sessionServer);
+        config.WriteLoggedIn(server.Url, expiresInSeconds);
+        config.SetValue("session_server", sessionServer);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             CommandAuthentication.GetAuthenticatedConfigAsync(config.CreateManager()));
@@ -200,6 +204,22 @@ public class ConfigManagerTests
         Assert.Contains("keydral login", exception.Message);
         Assert.Empty(server.Requests);
         Assert.Equal(TemporaryConfig.RefreshToken, (string?)config.ReadJson()["refresh_token"]);
+    }
+
+    [Fact]
+    public async Task GetAuthenticatedConfigAsync_WithoutRecordedServer_RefreshesAndRecordsIt()
+    {
+        using var server = new StubServer(HttpStatusCode.OK, """{"access_token":"new-access","expires_in":300}""");
+        using var config = new TemporaryConfig();
+        var address = $"{server.Url}/realms/custom-realm";
+        config.WriteLoggedIn(
+            server.Url, expiresInSeconds: -60, accessToken: TemporaryConfig.CreateAccessToken("session", address));
+        config.SetValue("session_server", null);
+
+        var refreshed = await CommandAuthentication.GetAuthenticatedConfigAsync(config.CreateManager());
+
+        Assert.Equal("new-access", refreshed.AccessToken);
+        Assert.Equal(address, (string?)config.ReadJson()["session_server"]);
     }
 
     [UnixFact]

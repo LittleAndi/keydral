@@ -55,12 +55,19 @@ internal static class ServerSession
         return first is null || second is null ? null : first == second;
     }
 
-    private static string? GetSessionId(string? accessToken)
+    /// <summary>
+    /// The issuer in an access token, or null when it can't be read.
+    /// </summary>
+    public static string? GetIssuer(string? accessToken) => GetClaim(accessToken, JwtRegisteredClaimNames.Iss);
+
+    private static string? GetSessionId(string? accessToken) => GetClaim(accessToken, JwtRegisteredClaimNames.Sid);
+
+    private static string? GetClaim(string? accessToken, string type)
     {
         try
         {
             return new JwtSecurityTokenHandler().ReadJwtToken(accessToken)
-                .Claims.FirstOrDefault(claim => claim.Type == JwtRegisteredClaimNames.Sid)?.Value;
+                .Claims.FirstOrDefault(claim => claim.Type == type)?.Value;
         }
         catch (Exception)
         {

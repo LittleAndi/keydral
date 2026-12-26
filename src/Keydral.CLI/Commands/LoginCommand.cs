@@ -115,10 +115,8 @@ public class LoginCommand
         }
         catch (InvalidOperationException)
         {
-            // Keep a session that the stored login may still use.
-            var isNewSession = !config.HasSession()
-                || ServerSession.IsSame(config.AccessToken, tokenResponse.AccessToken) == false;
-            if (isNewSession && !string.IsNullOrWhiteSpace(tokenResponse.RefreshToken))
+            if (!string.IsNullOrWhiteSpace(tokenResponse.RefreshToken)
+                && await IsUnusedSessionAsync(tokenResponse.AccessToken))
             {
                 var newSession = config.WithoutSession();
                 newSession.SessionServer = config.GetServer();
@@ -148,6 +146,22 @@ public class LoginCommand
         }
 
         return warnings;
+    }
+
+    /// <summary>
+    /// Whether the login that is stored now certainly does not use the session of the access token.
+    /// </summary>
+    private async Task<bool> IsUnusedSessionAsync(string accessToken)
+    {
+        try
+        {
+            var stored = await _configManager.ReadAsync();
+            return !stored.HasSession() || ServerSession.IsSame(stored.AccessToken, accessToken) == false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     private static async Task<TokenResponse> WaitForAuthorizationAsync(

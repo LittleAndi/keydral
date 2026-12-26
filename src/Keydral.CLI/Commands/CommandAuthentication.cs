@@ -14,6 +14,12 @@ internal static class CommandAuthentication
             throw new InvalidOperationException("Not authenticated. Please run: keydral login");
         }
 
+        if (!config.IsSessionServer())
+        {
+            throw new InvalidOperationException(
+                "Your login was not made with the Keycloak server and realm in the configuration. Please run: keydral login");
+        }
+
         if (!config.IsTokenValid() && !string.IsNullOrWhiteSpace(config.RefreshToken))
         {
             config = await RefreshAsync(configManager, config, config.RefreshToken);
@@ -30,12 +36,6 @@ internal static class CommandAuthentication
     private static async Task<CliConfig> RefreshAsync(
         ConfigManager configManager, CliConfig config, string refreshToken)
     {
-        if (!config.IsSessionServer())
-        {
-            throw new InvalidOperationException(
-                "Your login was not made with the Keycloak server and realm in the configuration. Please run: keydral login");
-        }
-
         TokenResponse tokenResponse;
         bool stored;
         CliConfig current;

@@ -99,6 +99,29 @@ public class LoginCommandTests
         Assert.Equal(TemporaryConfig.RefreshToken, (string?)config.ReadJson()["refresh_token"]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SaveLoginAsync_WhenSavingFails_LooksAtTheLoginStoredNow(bool isReadable)
+    {
+        using var config = new TemporaryConfig();
+        using var server = new StubServer(HttpStatusCode.OK);
+        config.WriteLoggedIn(server.Url, accessToken: TemporaryConfig.CreateAccessToken("old-session"));
+        var manager = new ConfigManager(
+            config.ConfigPath, writeFile: (_, _, _) => throw new IOException("the disk is full"));
+        await manager.LoadAsync();
+
+        // Another process changes the file during the login.
+        if (isReadable)
+            config.WriteLoggedIn(server.Url, accessToken: TemporaryConfig.CreateAccessToken("new-session"));
+        else
+            config.WriteRaw("{ not json");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => SaveLoginAsync(config, "new-session", manager));
+
+        Assert.Empty(server.Requests);
+    }
+
     [Fact]
     public async Task SaveLoginAsync_WithoutPreviousSession_OnlySaves()
     {

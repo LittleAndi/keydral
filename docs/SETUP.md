@@ -511,7 +511,9 @@ The CLI also keeps an empty file named `config.json.lock` in the same directory,
 
 **Linux without `~/.config`:** if that directory did not exist, an older CLI version may have stored your login in `keydral/config.json` under the directory where you ran the CLI. `keydral logout` does not find that file. Delete it if you have one.
 
-The file also records which Keycloak server and realm issued your tokens, and the CLI sends them nowhere else. If you change `keycloak_url` or `realm`, or logged in with a CLI version that did not record this, log in again. The old session then stays active in Keycloak until it expires, so log out before you change the settings.
+The file also records which Keycloak server and realm issued your tokens. The CLI sends the refresh token only to that server, and the access token only to the API in `api_url`. If you change `keycloak_url` or `realm`, the CLI stops using the stored tokens and you have to log in again. The old session then stays active in Keycloak until it expires, so log out before you change the settings.
+
+Older CLI versions did not record the server. For such a login, the CLI compares the issuer in the access token with the configured server. If they match, everything works as usual. If they don't, for example because Keycloak uses another address behind a proxy, log in again.
 
 When you log in again, the CLI ends your previous session in Keycloak. If you logged in from the same browser session, Keycloak continues the existing session instead, and it stays active until you log out.
 

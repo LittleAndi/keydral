@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Keydral.CLI.Services;
 
 namespace Keydral.CLI.Config;
 
@@ -111,6 +112,7 @@ public class ConfigManager
             return (false, config);
         }
 
+        config.SessionServer ??= ServerSession.GetIssuer(config.AccessToken);
         config.AccessToken = accessToken;
         // The server may leave out the refresh token, and the current one then stays in use (RFC 6749, section 6).
         config.RefreshToken = newRefreshToken ?? usedRefreshToken;
@@ -120,7 +122,10 @@ public class ConfigManager
         return (true, config);
     }
 
-    private async Task<CliConfig> ReadAsync()
+    /// <summary>
+    /// Read the configuration that is on disk now.
+    /// </summary>
+    internal async Task<CliConfig> ReadAsync()
     {
         try
         {

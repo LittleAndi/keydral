@@ -226,6 +226,44 @@ public class LogoutCommandTests
         Assert.Empty(handler.Requests);
     }
 
+    [Theory]
+    [InlineData("https://keycloak.example/realms/custom-realm", true)]
+    [InlineData("https://other.example/realms/custom-realm", false)]
+    [InlineData(null, false)]
+    public async Task ExecuteAsync_WithoutRecordedServer_ComparesIssuer(string? issuer, bool isRevoked)
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn(accessToken: issuer is null
+            ? TemporaryConfig.AccessToken
+            : TemporaryConfig.CreateAccessToken("session", issuer));
+        config.SetValue("session_server", null);
+        var handler = new RecordingHandler(HttpStatusCode.OK);
+
+        var result = await RunAsync(config, handler);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.Equal(isRevoked ? 1 : 0, handler.Requests.Count);
+        Assert.Equal(!isRevoked, result.Output.Contains("may still be active"));
+        config.AssertSessionRemoved();
+    }
+
+    [Theory]
+    [InlineData("keycloak_url", null)]
+    [InlineData("keycloak_url", "::")]
+    [InlineData("realm", null)]
+    public async Task ExecuteAsync_WithInvalidServerSetting_RemovesSessionAndWarns(string key, string? value)
+    {
+        using var config = new TemporaryConfig();
+        config.WriteLoggedIn();
+        config.SetValue(key, value);
+        var handler = new RecordingHandler(HttpStatusCode.OK);
+
+        var result = await RunAsync(config, handler);
+
+        AssertLoggedOutWithWarning(config, result, "not made with the Keycloak server");
+        Assert.Empty(handler.Requests);
+    }
+
     [Fact]
     public async Task ExecuteAsync_WithTrailingSlashInUrl_StillRevokes()
     {
