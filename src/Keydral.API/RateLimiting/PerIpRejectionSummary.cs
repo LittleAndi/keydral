@@ -14,6 +14,7 @@ public sealed class PerIpRejectionSummary : BackgroundService
 
     private readonly ILogger<PerIpRejectionSummary> _logger;
     private readonly Lock _lock = new();
+    private readonly Lock _flushLock = new();
     private Dictionary<string, long> _countByAddress = new();
     private long _total;
 
@@ -50,8 +51,18 @@ public sealed class PerIpRejectionSummary : BackgroundService
 
     /// <summary>
     /// Logs and resets the current counts. Logs nothing when no request was rejected.
+    /// Calls run one at a time: a call that finds nothing to log returns only after the entry
+    /// of an earlier call is written. <see cref="Record"/> never waits for the log.
     /// </summary>
     internal void Flush()
+    {
+        lock (_flushLock)
+        {
+            WriteSummary();
+        }
+    }
+
+    private void WriteSummary()
     {
         long total;
         Dictionary<string, long> countByAddress;
@@ -81,7 +92,8 @@ public sealed class PerIpRejectionSummary : BackgroundService
 
     /// <summary>
     /// Writes the last summary. The web server is stopped before other hosted services,
-    /// so requests handled during shutdown are included.
+    /// so requests handled during shutdown are included. The host can call this more than once
+    /// at the same time; every call returns after the summary is written.
     /// </summary>
     public override async Task StopAsync(CancellationToken cancellationToken)
     {

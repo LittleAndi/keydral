@@ -70,6 +70,35 @@ public class PerIpRejectionSummaryTests
     }
 
     [Fact]
+    public async Task StopAsync_ReturnsAfterTheSummaryIsWritten_WhenCalledTwice()
+    {
+        using var writing = new ManualResetEventSlim();
+        using var finishWriting = new ManualResetEventSlim();
+        var logger = new RecordingLogger
+        {
+            BeforeWrite = () =>
+            {
+                writing.Set();
+                finishWriting.Wait();
+            }
+        };
+        using var summary = new PerIpRejectionSummary(logger);
+        summary.Record(Address);
+
+        var first = Task.Run(() => summary.StopAsync(CancellationToken.None));
+        writing.Wait();
+        var second = Task.Run(() => summary.StopAsync(CancellationToken.None));
+
+        // The first call can't finish writing yet, so the second must not return, however long it gets.
+        var returnedEarly = await Task.WhenAny(second, Task.Delay(TimeSpan.FromMilliseconds(200))) == second;
+        finishWriting.Set();
+        await Task.WhenAll(first, second);
+
+        Assert.False(returnedEarly, "StopAsync returned before the summary was written");
+        Assert.Equal(1L, Assert.Single(logger.Entries).Values["RejectedCount"]);
+    }
+
+    [Fact]
     public void Summary_IsBounded_ForManyAddresses()
     {
         var logger = new RecordingLogger();
@@ -100,6 +129,9 @@ public class PerIpRejectionSummaryTests
     {
         public ConcurrentQueue<LogEntry> Entries { get; } = new();
 
+        /// <summary>Runs before an entry is added, to simulate a slow log.</summary>
+        public Action? BeforeWrite { get; init; }
+
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
 
         public bool IsEnabled(LogLevel logLevel) => true;
@@ -111,6 +143,7 @@ public class PerIpRejectionSummaryTests
             Exception? exception,
             Func<TState, Exception?, string> formatter)
         {
+            BeforeWrite?.Invoke();
             var values = ((IEnumerable<KeyValuePair<string, object?>>)state!).ToDictionary(pair => pair.Key, pair => pair.Value);
             Entries.Enqueue(new LogEntry(formatter(state, exception), values));
         }
