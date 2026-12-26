@@ -1,0 +1,41 @@
+name: Package Audit
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+  schedule:
+    # New advisories can appear without a code change.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vulnerable-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Check that the solution contains every project
+        shell: bash
+        run: |
+          projects=$(dotnet sln Keydral.sln list | tr '\\' '/')
+          missing=$(git ls-files '*.csproj' | grep -vxFf <(echo "$projects") || true)
+          if [ -n "$missing" ]; then
+            echo "::error::Not in Keydral.sln, so not scanned: $missing"
+            exit 1
+          fi
+
+      - name: Check packages for known vulnerabilities
+        run: dotnet restore Keydral.sln --force --no-http-cache -p:PackageAudit=true
