@@ -12,10 +12,10 @@ if (args.Length == 0)
 var command = args[0].ToLower();
 var commandArgs = args.Length > 1 ? args.Skip(1).ToArray() : Array.Empty<string>();
 
-var configManager = new ConfigManager();
-
 try
 {
+    var configManager = new ConfigManager();
+
     switch (command)
     {
         case "login":
@@ -24,8 +24,7 @@ try
             break;
 
         case "logout":
-            await configManager.ClearCredentialsAsync();
-            AnsiConsole.MarkupLine("[bold green]✓ Logged out[/]");
+            Environment.ExitCode = await new LogoutCommand(configManager).ExecuteAsync();
             break;
 
         case "secret":
@@ -95,7 +94,7 @@ void ShowHelp()
     Console.WriteLine("");
     Console.WriteLine("Commands:");
     Console.WriteLine("  login                   Authenticate with Keydral");
-    Console.WriteLine("  logout                  Clear stored credentials");
+    Console.WriteLine("  logout                  End the session and remove the stored login");
     Console.WriteLine("  secret                  Secret management");
     Console.WriteLine("  audit                   Audit log search");
     Console.WriteLine("  help                    Show this help message");

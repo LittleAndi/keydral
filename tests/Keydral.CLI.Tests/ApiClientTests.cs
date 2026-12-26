@@ -39,6 +39,33 @@ public class ApiClientTests
         Assert.Contains("403", error.Message);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.TemporaryRedirect)]
+    [InlineData(HttpStatusCode.PermanentRedirect)]
+    public async Task Requests_WhenRedirected_FailWithoutFollowing(HttpStatusCode statusCode)
+    {
+        using var target = new StubServer(HttpStatusCode.OK, "{}");
+        using var server = new StubServer(statusCode) { RedirectLocation = $"{target.Url}/" };
+        var client = new SecretsApiClient(server.Url, "token");
+        Func<Task>[] requests =
+        [
+            () => client.SetSecretAsync("a", "secret-value"),
+            () => client.GetSecretAsync("a"),
+            () => client.DeleteSecretAsync("a"),
+            () => client.GetSecretVersionsAsync("a"),
+            () => client.ListSecretsAsync()
+        ];
+
+        foreach (var request in requests)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(request);
+            Assert.Contains("redirect", error.Message);
+        }
+
+        Assert.Contains("secret-value", server.Requests[0].Body);
+        Assert.Empty(target.Requests);
+    }
+
     [Fact]
     public async Task GetSecret_ReadsCommaSeparatedTags()
     {

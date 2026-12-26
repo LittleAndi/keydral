@@ -151,7 +151,7 @@ public class SecretsApiClient
     private readonly HttpClient _httpClient;
 
     public SecretsApiClient(string apiUrl, string accessToken)
-        : this(apiUrl, accessToken, new HttpClientHandler())
+        : this(apiUrl, accessToken, new HttpClientHandler { AllowAutoRedirect = false })
     {
     }
 
@@ -171,13 +171,14 @@ public class SecretsApiClient
         try
         {
             var response = await _httpClient.GetAsync($"{_apiUrl}/api/secrets/{Uri.EscapeDataString(name)}");
+            ThrowOnRedirect(response);
             if (!response.IsSuccessStatusCode)
                 return null;
 
             return await System.Text.Json.JsonSerializer.DeserializeAsync<SecretDto>(
                 await response.Content.ReadAsStreamAsync());
         }
-        catch
+        catch (Exception ex) when (ex is not InvalidOperationException)
         {
             return null;
         }
@@ -227,6 +228,7 @@ public class SecretsApiClient
         try
         {
             using var response = await _httpClient.GetAsync($"{_apiUrl}{path}");
+            ThrowOnRedirect(response);
             if (!response.IsSuccessStatusCode)
             {
                 var detail = await response.Content.ReadAsStringAsync();
@@ -261,13 +263,14 @@ public class SecretsApiClient
             var response = await _httpClient.PutAsync(
                 $"{_apiUrl}/api/secrets/{Uri.EscapeDataString(name)}", content);
 
+            ThrowOnRedirect(response);
             if (!response.IsSuccessStatusCode)
                 return null;
 
             return await System.Text.Json.JsonSerializer.DeserializeAsync<SecretDto>(
                 await response.Content.ReadAsStreamAsync());
         }
-        catch
+        catch (Exception ex) when (ex is not InvalidOperationException)
         {
             return null;
         }
@@ -283,9 +286,10 @@ public class SecretsApiClient
             var response = await _httpClient.DeleteAsync(
                 $"{_apiUrl}/api/secrets/{Uri.EscapeDataString(name)}");
 
+            ThrowOnRedirect(response);
             return response.IsSuccessStatusCode;
         }
-        catch
+        catch (Exception ex) when (ex is not InvalidOperationException)
         {
             return false;
         }
@@ -301,15 +305,29 @@ public class SecretsApiClient
             var response = await _httpClient.GetAsync(
                 $"{_apiUrl}/api/secrets/{Uri.EscapeDataString(name)}/versions");
 
+            ThrowOnRedirect(response);
             if (!response.IsSuccessStatusCode)
                 return null;
 
             return await System.Text.Json.JsonSerializer.DeserializeAsync<List<dynamic>>(
                 await response.Content.ReadAsStreamAsync());
         }
-        catch
+        catch (Exception ex) when (ex is not InvalidOperationException)
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Redirects are not followed, because a secret in the request could be sent on to another address.
+    /// </summary>
+    private static void ThrowOnRedirect(HttpResponseMessage response)
+    {
+        var status = (int)response.StatusCode;
+        if (status is >= 300 and < 400)
+        {
+            throw new InvalidOperationException(
+                $"The API answered with a redirect (status {status}). Check api_url in the configuration.");
         }
     }
 

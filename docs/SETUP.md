@@ -488,7 +488,47 @@ keydral secret get db-password
 
 # Create secret
 keydral secret set api-key "my-secret-value"
+
+# Log out
+keydral logout
 ```
+
+### Where the CLI Stores Your Login
+
+The CLI keeps its settings and your login tokens in one file:
+
+| System  | File                                                  |
+| ------- | ----------------------------------------------------- |
+| Linux   | `~/.config/keydral/config.json`                       |
+| macOS   | `~/Library/Application Support/keydral/config.json`   |
+| Windows | `%APPDATA%\keydral\config.json`                       |
+
+On Linux, `XDG_CONFIG_HOME` replaces `~/.config` when it is set.
+
+Only your user can read the file. On Linux and macOS it has mode `0600`, and the CLI creates the directory with mode `0700`. On Windows, SYSTEM and administrators also have access. An existing file with wider permissions is corrected the next time the CLI writes it, and when you log out. If the file is a symbolic link, the CLI updates the file it points to. Some file systems don't support these permissions. The CLI then stores the login anyway, and `keydral login` shows a warning.
+
+The CLI also keeps an empty file named `config.json.lock` in the same directory, so that two commands don't change the configuration at the same time. It is safe to delete when no command is running.
+
+**Linux without `~/.config`:** if that directory did not exist, an older CLI version may have stored your login in `keydral/config.json` under the directory where you ran the CLI. `keydral logout` does not find that file. Delete it if you have one.
+
+The file also records which Keycloak server and realm issued your tokens. The CLI sends the refresh token only to that server, and the access token only to the API in `api_url`. If you change `keycloak_url` or `realm`, the CLI stops using the stored tokens and you have to log in again. The old session then stays active in Keycloak until it expires, so log out before you change the settings.
+
+Older CLI versions did not record the server. For such a login, the CLI compares the issuer in the access token with the configured server. If they match, everything works as usual. If they don't, for example because Keycloak uses another address behind a proxy, log in again.
+
+When you log in again, the CLI ends your previous session in Keycloak. If you logged in from the same browser session, Keycloak continues the existing session instead, and it stays active until you log out.
+
+### Log Out
+
+`keydral logout` removes the tokens and your user name from the file and keeps the other settings. It then revokes the refresh token, which ends the CLI's session in Keycloak.
+
+| Result                                          | Exit code | What it means                                                                                                   |
+| ----------------------------------------------- | --------- | --------------------------------------------------------------------------------------------------------------- |
+| Logged out                                      | 0         | The tokens are removed and the session has ended.                                                               |
+| Logged out, with a warning about the session    | 0         | The tokens are removed, but Keycloak did not confirm. An administrator can end the session in the admin console. |
+| Not logged in                                   | 0         | There was nothing to remove.                                                                                    |
+| Logout failed                                   | 1         | The file could not be read or updated. The message says why.                                                    |
+
+An access token that was already issued can stay valid until it expires, because the API checks tokens without asking Keycloak. Keycloak's default lifetime is five minutes.
 
 ---
 

@@ -55,6 +55,30 @@ public class CliAuthenticationServiceTests
         Assert.Contains(updates, update => update.Stage == DeviceFlowPollStage.Retrying);
     }
 
+    [Fact]
+    public async Task TokenRequests_WhenRedirected_FailWithoutFollowing()
+    {
+        using var target = new StubServer(HttpStatusCode.OK, "{}");
+        using var server = new StubServer(HttpStatusCode.TemporaryRedirect) { RedirectLocation = $"{target.Url}/" };
+        var service = new AuthenticationService(server.Url, "master", "keydral-cli");
+        Func<Task>[] requests =
+        [
+            () => service.RequestDeviceCodeAsync(),
+            () => service.PollForTokenAsync("device-code", expiresIn: 30, initialInterval: 1),
+            () => service.RefreshTokenAsync("refresh"),
+            () => service.RevokeRefreshTokenAsync("refresh")
+        ];
+
+        foreach (var request in requests)
+        {
+            var exception = await Assert.ThrowsAsync<OAuth2Exception>(request);
+            Assert.Contains("redirect", exception.Message);
+        }
+
+        Assert.Equal(requests.Length, server.Requests.Count);
+        Assert.Empty(target.Requests);
+    }
+
     private static HttpResponseMessage CreateJsonResponse(HttpStatusCode statusCode, string json)
     {
         return new HttpResponseMessage(statusCode)
