@@ -59,6 +59,15 @@ public interface IRbacPolicyEngine
         string resourcePath,
         string action,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Get the resources that a user can perform an action on, for use in a query. It selects exactly the
+    /// resources for which <see cref="CanPerformAsync"/> returns true.
+    /// </summary>
+    Task<ResourceFilter> GetFilterAsync(
+        UserContext user,
+        string action,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -102,12 +111,8 @@ public class RbacPolicyEngine : IRbacPolicyEngine
         if (string.IsNullOrWhiteSpace(action))
             return PolicyDecision.Deny("Missing action");
 
-        _rules ??= (await _policyRepository.GetActivePoliciesAsync(cancellationToken))
-            .Select(policy => new PolicyRule(policy))
-            .ToList();
-
         PolicyRule? allow = null;
-        foreach (var rule in _rules.Where(rule => rule.AppliesTo(user, resourcePath, action, _resources)))
+        foreach (var rule in (await GetRulesAsync(cancellationToken)).Where(rule => rule.AppliesTo(user, resourcePath, action, _resources)))
         {
             if (!rule.IsAllow)
                 return PolicyDecision.Deny($"Denied by policy: {rule.Id}");
@@ -132,4 +137,29 @@ public class RbacPolicyEngine : IRbacPolicyEngine
         var decision = await EvaluateAsync(user, resourcePath, action, cancellationToken);
         return decision.IsAllowed;
     }
+
+    /// <summary>
+    /// Get the resources that a user can perform an action on, for use in a query.
+    /// </summary>
+    public async Task<ResourceFilter> GetFilterAsync(
+        UserContext user,
+        string action,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(user?.Id) || string.IsNullOrWhiteSpace(action))
+            return ResourceFilter.Nothing;
+
+        var rules = (await GetRulesAsync(cancellationToken)).Where(rule => rule.AppliesTo(user, action)).ToList();
+        return new ResourceFilter(
+            GetPatterns(rules.Where(rule => rule.IsAllow)),
+            GetPatterns(rules.Where(rule => !rule.IsAllow)));
+    }
+
+    private List<SqlResourcePattern> GetPatterns(IEnumerable<PolicyRule> rules) =>
+        rules.Select(rule => rule.GetSqlPattern(_resources)).OfType<SqlResourcePattern>().Distinct().ToList();
+
+    private async Task<List<PolicyRule>> GetRulesAsync(CancellationToken cancellationToken) =>
+        _rules ??= (await _policyRepository.GetActivePoliciesAsync(cancellationToken))
+            .Select(policy => new PolicyRule(policy))
+            .ToList();
 }

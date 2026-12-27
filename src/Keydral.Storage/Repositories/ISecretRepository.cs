@@ -18,10 +18,21 @@ public interface ISecretRepository : IAuditedRepository<Secret>
     Task<IEnumerable<Secret>> GetActiveSecretsAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get non-deleted secrets matching advanced search filters.
-    /// Filtering is applied in the database before results are materialized.
+    /// Get a page of the non-deleted secrets that the filter includes, by name, and how many there are in total.
+    /// The secrets have no encrypted values.
     /// </summary>
-    Task<IEnumerable<Secret>> GetSecretsFilteredAsync(
+    Task<(IEnumerable<Secret> Items, int TotalCount)> GetReadableSecretsAsync(
+        ResourceFilter readable,
+        int pageNumber,
+        int pageSize,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Get a page of the non-deleted secrets that the filter includes and that match advanced search filters,
+    /// last updated first, and how many there are in total. The secrets have no encrypted values.
+    /// </summary>
+    Task<(IEnumerable<Secret> Items, int TotalCount)> SearchReadableSecretsAsync(
+        ResourceFilter readable,
         string? query,
         string? namePattern,
         string? description,
@@ -31,6 +42,8 @@ public interface ISecretRepository : IAuditedRepository<Secret>
         DateTime? updatedAfter,
         DateTime? updatedBefore,
         string? createdBy,
+        int pageNumber,
+        int pageSize,
         CancellationToken cancellationToken = default);
 
     /// <summary>

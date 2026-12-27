@@ -20,7 +20,7 @@ public class SearchQueryTranslationTests
         using var context = CreateContext();
 
         var sql = new SecretRepository(context)
-            .BuildFilteredQuery("db_password", "db_*", "50%", null, null, null, null, null, "a_b")
+            .BuildFilteredQuery(ResourceFilter.Nothing, "db_password", "db_*", "50%", null, null, null, null, null, "a_b")
             .ToQueryString();
 
         Assert.DoesNotContain("ESCAPE ''", sql);
@@ -47,7 +47,7 @@ public class SearchQueryTranslationTests
         using var context = CreateContext();
 
         var sql = new SecretRepository(context)
-            .BuildFilteredQuery(null, null, null, ["team a"], null, null, null, null, null)
+            .BuildFilteredQuery(ResourceFilter.Nothing, null, null, null, ["team a"], null, null, null, null, null)
             .ToQueryString();
 
         Assert.Contains("~", sql);

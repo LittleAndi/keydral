@@ -1,5 +1,6 @@
 using Keydral.Core.Authentication;
 using Keydral.Core.Authorization;
+using Keydral.Storage.Repositories;
 
 namespace Keydral.Core.Tests;
 
@@ -277,6 +278,68 @@ public class PolicyEvaluationTests
         Assert.False(await engine.CanPerformAsync(User(), "/secrets/denied-1", Read));
 
         Assert.Equal(["/secrets/**", "/secrets/denied-*", TooLargePattern], compiled);
+    }
+
+    /// <summary>
+    /// The filter for queries follows the same rules. That PostgreSQL matches its patterns in the same way is
+    /// checked in the API tests.
+    /// </summary>
+    [Fact]
+    public async Task Filter_ContainsThePatternsThatApplyToTheUserAndAction()
+    {
+        var repository = new MockPolicyRepository();
+        repository.AddTestPolicy("*", "/secrets/**", Read, "Allow");
+        repository.AddTestPolicy(UserId, "/secrets/**", "secrets:*", "Allow");
+        repository.AddTestPolicy("role:secret-reader", "/secrets/a_*", Read, "Allow");
+        repository.AddTestPolicy(UserId, TooLargePattern, Read, "Allow");
+        repository.AddTestPolicy("team:unknown", "/secrets/unusable", Read, "Allow");
+        repository.AddTestPolicy("someone-else", "/secrets/other-user", Read, "Allow");
+        repository.AddTestPolicy("group:team-a", " /secrets/denied ", Read, "deny");
+        repository.AddTestPolicy(UserId, "/secrets/other-action", "secrets:delete", "Deny");
+        var engine = new RbacPolicyEngine(repository);
+
+        var filter = await engine.GetFilterAsync(User(), Read);
+
+        Assert.Equal(["/secrets/%", @"/secrets/a\_%"], filter.Allow.Select(pattern => pattern.Like));
+        Assert.Equal(["/secrets/denied"], filter.Deny.Select(pattern => pattern.Like));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task Filter_WithUnusableDeny_DeniesEverything(string? pattern)
+    {
+        var repository = new MockPolicyRepository();
+        repository.AddTestPolicy(UserId, pattern ?? TooLargePattern, Read, "Deny");
+
+        var filter = await new RbacPolicyEngine(repository).GetFilterAsync(User(), Read);
+
+        Assert.Equal([SqlResourcePattern.Everything], filter.Deny);
+    }
+
+    [Fact]
+    public async Task Filter_WithoutUserIdOrAction_MatchesNothing()
+    {
+        var repository = new MockPolicyRepository();
+        repository.AddTestPolicy("*", "*", "*", "Allow");
+        var engine = new RbacPolicyEngine(repository);
+
+        Assert.Empty((await engine.GetFilterAsync(User(" "), Read)).Allow);
+        Assert.Empty((await engine.GetFilterAsync(User(), "")).Allow);
+        Assert.NotEmpty((await engine.GetFilterAsync(User(), Read)).Allow);
+    }
+
+    [Theory]
+    [InlineData("*", "%", null, null)]
+    [InlineData("**", "%", null, null)]
+    [InlineData("/secrets/a", "/secrets/a", null, null)]
+    [InlineData("/secrets/***", "/secrets/%", null, null)]
+    [InlineData("/secrets/*", "/secrets/%", "%/%/%/%", null)]
+    [InlineData(@"/secrets/%_\*", @"/secrets/\%\_\\%", "%/%/%/%", null)]
+    [InlineData("/**/a.b-*", "/%/a.b-%", "%/%/%/%", @"^\/.*\/a\.b\-[^/]*$")]
+    public void ResourcePattern_IsTranslatedToSql(string pattern, string like, string? deeper, string? regex)
+    {
+        Assert.Equal(new SqlResourcePattern(like, deeper, regex), ResourcePattern.ToSql(pattern));
     }
 
     [Fact]

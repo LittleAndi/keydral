@@ -99,13 +99,15 @@ var logs = await auditLogRepository.GetAllAsync();
 var filtered = logs.Where(a => a.Actor == actor).ToList();
 ```
 
+This includes permissions. A query that lists or counts secrets takes the `ResourceFilter` from `IRbacPolicyEngine.GetFilterAsync`, so that the database leaves out what the user may not read. Filtering after the query makes pages and counts wrong.
+
 ---
 
 ### Regex Safety — Always Escape Before Glob Substitution
 
 When building a regex pattern from a user-supplied or config-supplied string, **always call `Regex.Escape()` first**, then apply wildcard substitutions.
 
-`ResourcePattern.Compile` in `src/Keydral.Core/Authorization` is the canonical reference implementation:
+`ResourcePattern.Compile` in `src/Keydral.Core/Authorization` is the canonical reference implementation. `ResourcePattern.ToSql` next to it translates the same patterns for queries: change both together, and extend `PostgreSqlSecretPermissionTests`, which checks that they agree.
 
 ```csharp
 // ✅ Correct

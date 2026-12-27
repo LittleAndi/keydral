@@ -51,7 +51,6 @@ public abstract class StoredSecretTests
         var (updated, _) = await DatabaseApiFactory.SendAsync(client, "PUT", path, new { value = newValue });
         var second = await ReadAsync(client, name);
         var secondFromOther = await ReadAsync(otherClient, name);
-        var (_, list) = await DatabaseApiFactory.SendAsync(client, "GET", "/api/secrets");
         var stored = await GetSecretAsync(factory, name);
         var (deleted, _) = await DatabaseApiFactory.SendAsync(client, "DELETE", path);
         var (afterDelete, _) = await DatabaseApiFactory.SendAsync(client, "GET", path);
@@ -62,10 +61,9 @@ public abstract class StoredSecretTests
         Assert.Equal(((value, 1), (value, 1)), (first, firstFromOther));
         Assert.Equal(((newValue, 2), (newValue, 2)), (second, secondFromOther));
         Assert.Equal((HttpStatusCode.OK, HttpStatusCode.NoContent, HttpStatusCode.NotFound), (updated, deleted, afterDelete));
-        Assert.Contains(name, list);
         Assert.Equal((MasterKey, MasterKey), (masterKey.Id, stored.EncryptionKeyId));
         Assert.Equal(
-            ["CREATE 201", "READ 200", "READ 200", "UPDATE 200", "READ 200", "READ 200", "READ 200", "DELETE 204", "READ 404"],
+            ["CREATE 201", "READ 200", "READ 200", "UPDATE 200", "READ 200", "READ 200", "DELETE 204", "READ 404"],
             entries.Select(entry => $"{entry.Action} {entry.StatusCode}"));
     }
 

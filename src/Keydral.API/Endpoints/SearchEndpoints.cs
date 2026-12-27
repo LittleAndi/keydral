@@ -16,6 +16,8 @@ namespace Keydral.API.Endpoints;
 /// </summary>
 public static class SearchEndpoints
 {
+    private const string ReadAction = "secrets:read";
+
     public static void MapSearchEndpoints(this WebApplication app)
     {
         app.MapGet("/api/search", Search)
@@ -61,20 +63,7 @@ public static class SearchEndpoints
 
             if (search.IncludeSecrets)
             {
-                var secretRequest = search.Secrets;
-                var candidates = await secretRepository.GetSecretsFilteredAsync(
-                    secretRequest.Query,
-                    secretRequest.NamePattern,
-                    secretRequest.Description,
-                    secretRequest.Tags,
-                    secretRequest.CreatedAfter,
-                    secretRequest.CreatedBefore,
-                    secretRequest.UpdatedAfter,
-                    secretRequest.UpdatedBefore,
-                    secretRequest.CreatedBy);
-                var allowedSecrets = await FilterReadableSecretsAsync(candidates, userContext, policyEngine);
-                response.Secrets = SearchFilterService.Paginate(
-                    allowedSecrets.Select(SearchFilterService.ToSecretListItem), safePageNumber, safePageSize);
+                response.Secrets = await SearchReadableSecretsAsync(search.Secrets, userContext, secretRepository, policyEngine);
             }
 
             if (search.IncludeAuditLogs && isAdmin)
@@ -113,22 +102,64 @@ public static class SearchEndpoints
         }
     }
 
-    internal static async Task<List<Secret>> FilterReadableSecretsAsync(
-        IEnumerable<Secret> secrets,
+    /// <summary>
+    /// Search the secrets that the user may read. The paging of the request must already be normalized.
+    /// </summary>
+    internal static Task<PaginatedResponse<SecretListItemResponse>> SearchReadableSecretsAsync(
+        SecretSearchRequest request,
         UserContext userContext,
+        ISecretRepository secretRepository,
         IRbacPolicyEngine policyEngine)
     {
-        // Policy checks must run sequentially: the policy engine queries the scoped
-        // DbContext, which does not support concurrent operations.
-        var allowedSecrets = new List<Secret>();
-        foreach (var secret in secrets)
+        return GetReadablePageAsync(
+            userContext,
+            policyEngine,
+            request.PageNumber,
+            request.PageSize,
+            readable => secretRepository.SearchReadableSecretsAsync(
+                readable,
+                request.Query,
+                request.NamePattern,
+                request.Description,
+                request.Tags,
+                request.CreatedAfter,
+                request.CreatedBefore,
+                request.UpdatedAfter,
+                request.UpdatedBefore,
+                request.CreatedBy,
+                request.PageNumber,
+                request.PageSize));
+    }
+
+    /// <summary>
+    /// Get a page of the secrets that the user may read. The query receives the filter for them and does the
+    /// counting and paging in the database.
+    /// </summary>
+    internal static async Task<PaginatedResponse<SecretListItemResponse>> GetReadablePageAsync(
+        UserContext userContext,
+        IRbacPolicyEngine policyEngine,
+        int pageNumber,
+        int pageSize,
+        Func<ResourceFilter, Task<(IEnumerable<Secret> Items, int TotalCount)>> query)
+    {
+        var readable = await policyEngine.GetFilterAsync(userContext, ReadAction);
+        var (secrets, totalCount) = await query(readable);
+        var items = secrets.Select(SearchFilterService.ToSecretListItem).ToList();
+
+        // The policy engine has the final say. If the database selected something else, the count is wrong too,
+        // so nothing may be returned.
+        foreach (var item in items)
         {
-            if (await policyEngine.CanPerformAsync(userContext, $"/secrets/{secret.Name}", "secrets:read"))
-            {
-                allowedSecrets.Add(secret);
-            }
+            if (!await policyEngine.CanPerformAsync(userContext, $"/secrets/{item.Name}", ReadAction))
+                throw new InvalidOperationException($"The database and the policy engine disagree about access to secret {item.Id}");
         }
 
-        return allowedSecrets;
+        return new PaginatedResponse<SecretListItemResponse>
+        {
+            Items = items,
+            PageNumber = pageNumber,
+            PageSize = pageSize,
+            TotalCount = totalCount
+        };
     }
 }
