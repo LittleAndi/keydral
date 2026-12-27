@@ -183,6 +183,11 @@ public sealed class AuditSearchOptions
 /// </summary>
 public class SecretsApiClient
 {
+    /// <summary>
+    /// The largest page that the API returns. It silently lowers a larger page size.
+    /// </summary>
+    internal const int MaxPageSize = 200;
+
     private readonly string _apiUrl;
     private readonly HttpClient _httpClient;
 
@@ -219,12 +224,11 @@ public class SecretsApiClient
     /// </summary>
     private static async Task<List<T>> GetAllPagesAsync<T>(Func<int, int, Task<PaginatedResponse<T>>> getPage)
     {
-        const int pageSize = 200;
         var items = new List<T>();
 
         for (var pageNumber = 1; ; pageNumber++)
         {
-            var page = await getPage(pageNumber, pageSize);
+            var page = await getPage(pageNumber, MaxPageSize);
             items.AddRange(page.Items);
 
             if (page.Items.Count == 0 || items.Count >= page.TotalCount)

@@ -298,6 +298,8 @@ public class SecretCommand
                     break;
                 case "--page-size":
                     pageSize = ParsePositiveInt(ReadRequiredValue(_args, ref index, "--page-size"), "--page-size");
+                    if (pageSize > SecretsApiClient.MaxPageSize)
+                        throw new InvalidOperationException($"--page-size must be at most {SecretsApiClient.MaxPageSize}");
                     break;
                 case "--json":
                     asJson = true;
@@ -324,9 +326,10 @@ public class SecretCommand
 
         if (asJson)
         {
+            // One page is written with its totals, which show whether there are more versions.
             // The serializer escapes control characters. A markup line would break long lines.
-            _console.Profile.Out.Writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(
-                versions, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            _console.Profile.Out.Writer.WriteLine(System.Text.Json.JsonSerializer.Serialize<object>(
+                page is null ? versions : page, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
             return 0;
         }
 

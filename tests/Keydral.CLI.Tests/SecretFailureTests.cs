@@ -276,6 +276,7 @@ public class SecretFailureTests
     [InlineData("versions", "Usage", Name, "--json", "more")]
     [InlineData("versions", "must be a positive integer", Name, "--page-number", "0")]
     [InlineData("versions", "Missing value", Name, "--page-size")]
+    [InlineData("versions", "must be at most 200", Name, "--page-size", "201")]
     [InlineData("restore", "Usage", Name)]
     [InlineData("restore", "Usage", Name, "1", "more")]
     [InlineData("restore", "must be a positive integer", Name, "0")]

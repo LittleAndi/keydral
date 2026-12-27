@@ -149,6 +149,19 @@ public class CommandOutputTests
     }
 
     [Fact]
+    public async Task SecretVersions_WithPageOptionsAsJson_ShowsThatThereAreMore()
+    {
+        var output = await RunSecretAsync(
+            "versions",
+            """{"items":[{"versionNumber":1}],"pageNumber":1,"pageSize":200,"totalCount":300,"hasNextPage":true}""",
+            args: ["name", "--page-size", "200", "--json"]);
+
+        var page = JsonDocument.Parse(output).RootElement;
+        Assert.Equal(1, page.GetProperty("items")[0].GetProperty("versionNumber").GetInt32());
+        Assert.Equal((300, true), (page.GetProperty("totalCount").GetInt32(), page.GetProperty("hasNextPage").GetBoolean()));
+    }
+
+    [Fact]
     public async Task SecretRestore_ShowsNewVersionAsPlainText()
     {
         var output = await RunSecretAsync(

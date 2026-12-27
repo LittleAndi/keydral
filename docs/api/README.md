@@ -327,7 +327,7 @@ Values that were replaced before version history was added are not in the list: 
 - `createdBy`: The user who stored this version. `null` if that is not known
 - A secret that does not exist, or is deleted, has an empty list with `totalCount` 0
 
-The CLI shows every page, or one page with `--page-number` or `--page-size`. Use these for a history with more pages than the [rate limit](#rate-limiting) allows requests. Add `--json` for the versions as a JSON array:
+The CLI shows every page, or one page with `--page-number` or `--page-size`. Use these for a history with more pages than the [rate limit](#rate-limiting) allows requests. With `--json`, every page together is a JSON array, and one page is an object as above:
 
 ```bash
 keydral secret versions db-password
