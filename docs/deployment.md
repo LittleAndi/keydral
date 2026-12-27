@@ -207,15 +207,41 @@ Use managed database services:
 **AWS RDS:**
 
 ```bash
-# Create RDS instance
+# The minor version of PostgreSQL 17 that is the default in your region
+ENGINE_VERSION=$(aws rds describe-db-engine-versions \
+  --engine postgres \
+  --engine-version 17 \
+  --default-only \
+  --query 'DBEngineVersions[0].EngineVersion' \
+  --output text)
+
+# Create RDS instance. AWS creates the administrator's password and stores it in Secrets Manager
 aws rds create-db-instance \
   --db-instance-identifier keydral-prod \
   --db-instance-class db.t3.medium \
   --engine postgres \
-  --engine-version 15.1 \
+  --engine-version "$ENGINE_VERSION" \
   --allocated-storage 100 \
-  --storage-type gp3
+  --storage-type gp3 \
+  --storage-encrypted \
+  --master-username keydral_admin \
+  --manage-master-user-password \
+  --db-subnet-group-name "<subnet group>" \
+  --vpc-security-group-ids "<security group ID>" \
+  --no-publicly-accessible
+
+# Wait until it is ready, and show its address and the ARN of the secret with the password
+aws rds wait db-instance-available --db-instance-identifier keydral-prod
+aws rds describe-db-instances \
+  --db-instance-identifier keydral-prod \
+  --query 'DBInstances[0].[Endpoint.Address,MasterUserSecret.SecretArn]' \
+  --output text
+
+# Show the administrator's user name and password
+aws secretsmanager get-secret-value --secret-id "<secret ARN>" --query SecretString --output text
 ```
+
+The security group must allow the cluster and the machine where you run step 4 to connect to port 5432. In step 4, `<administrator>` is `keydral_admin`. RDS changes its password every seven days by default, so read it from Secrets Manager each time. The connection strings in step 4 and step 5 use `SSL Mode=VerifyFull`, so `migrate` and the API must trust the [certificate authority of RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html).
 
 **Azure Database for PostgreSQL:**
 
@@ -926,24 +952,31 @@ The name of a [deleted secret](api/README.md#delete-secret) can now be used agai
 
 ### Log Rotation
 
-```bash
-# Configure Serilog for production
-{
-  "Serilog": {
-    "WriteTo": [
-      {
-        "Name": "File",
-        "Args": {
-          "path": "logs/keydral-.txt",
-          "rollingInterval": "Day",
-          "retainedFileCountLimit": 30,
-          "fileSizeLimitBytes": 104857600
-        }
-      }
-    ]
-  }
-}
+The API writes its log to the console and to `/app/logs/keydral-<date>.txt` in the container. It starts a new file each day and keeps the latest 30. When a file reaches 1 GB, the rest of that day's log goes only to the console.
+
+To limit the size of the files without losing log entries, set these environment variables for the API. With Docker Compose, add them to `environment` of the service `api`:
+
+```yaml
+      Serilog__WriteTo__1__Args__fileSizeLimitBytes: "104857600" # 100 MB
+      Serilog__WriteTo__1__Args__rollOnFileSizeLimit: "true" # continue in a new file
+      Serilog__WriteTo__1__Args__retainedFileCountLimit: "30" # files, not days
 ```
+
+With Kubernetes, add them to `env` in `keydral.yaml`:
+
+```yaml
+            - name: Serilog__WriteTo__1__Args__fileSizeLimitBytes
+              value: "104857600" # 100 MB
+            - name: Serilog__WriteTo__1__Args__rollOnFileSizeLimit
+              value: "true" # continue in a new file
+            - name: Serilog__WriteTo__1__Args__retainedFileCountLimit
+              value: "30" # files, not days
+```
+
+- **The files then use at most about 3 GB** (30 files of 100 MB) for each instance of the API. A day can have several files: `keydral-20260115.txt`, `keydral-20260115_001.txt` and so on.
+- **Always set `rollOnFileSizeLimit` together with `fileSizeLimitBytes`.** Without it, nothing more is written to the file that day when the limit is reached.
+- **The number `1` is the position of the file log** in `Serilog:WriteTo` in [appsettings.json](../src/Keydral.API/appsettings.json), counted from 0. Position 0 is the console.
+- **In Kubernetes, the files are deleted with the pod.** Collect the console log if you need to keep it.
 
 ---
 
@@ -1020,24 +1053,6 @@ If a step fails, the API stays stopped. Correct the cause and run the commands a
 
 ## Performance Optimization
 
-### Caching Strategy
-
-Use Redis for performance:
-
-```csharp
-// Add Redis caching
-services.AddStackExchangeRedisCache(options => {
-    options.Configuration = Configuration.GetConnectionString("Redis");
-});
-
-// Cache secret metadata
-var cacheKey = $"secrets:list:page:{pageNumber}";
-if (!_cache.TryGetValue(cacheKey, out var secrets)) {
-    secrets = await _repository.ListSecretsAsync(pageNumber);
-    _cache.Set(cacheKey, secrets, TimeSpan.FromHours(1));
-}
-```
-
 ### Query Optimization
 
 `migrate` creates indexes on the names and creation times of secrets, and on the user and time of audit entries. Table and column names need quotes. Run these statements as `keydral_user`:
@@ -1106,7 +1121,7 @@ curl https://keydral.example.com/health
 | --------------------------- | ------------------------------------------- |
 | Pod crashes on startup      | Check logs: `kubectl logs <pod> -n keydral` |
 | Database connection timeout | Verify security groups/network policies     |
-| High API latency            | Check database indexes, enable caching      |
+| High API latency            | Check database indexes                      |
 | Audit logs filling up       | Configure log archival to cold storage      |
 
 ---
