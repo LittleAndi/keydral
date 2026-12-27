@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Keydral.Storage.Repositories;
 
 namespace Keydral.Core.Authorization;
 
@@ -19,7 +20,14 @@ internal sealed class ResourceMatcher
     /// <summary>
     /// Whether the pattern matches the resource, or null if the pattern cannot be used.
     /// </summary>
-    public bool? Matches(string? pattern, string resourcePath)
+    public bool? Matches(string? pattern, string resourcePath) => Find(pattern)?.IsMatch(resourcePath);
+
+    /// <summary>
+    /// The pattern for use in a query, or null if the pattern cannot be used.
+    /// </summary>
+    public SqlResourcePattern? ToSql(string? pattern) => Find(pattern) == null ? null : ResourcePattern.ToSql(pattern!);
+
+    private Regex? Find(string? pattern)
     {
         if (string.IsNullOrWhiteSpace(pattern))
             return null;
@@ -38,6 +46,6 @@ internal sealed class ResourceMatcher
             _patterns.Add(pattern, regex);
         }
 
-        return regex?.IsMatch(resourcePath);
+        return regex;
     }
 }

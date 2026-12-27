@@ -138,9 +138,9 @@ public class AccessTokenTests
     public async Task PublicKeyAlgorithms_AreAccepted(string algorithm)
     {
         await using var factory = await CreateFactoryAsync();
+        await AddPolicyAsync(factory, "*");
 
-        Assert.Equal(
-            HttpStatusCode.OK, await GetAsync(factory, Sign(CreateClaims(), algorithm: algorithm), "/api/secrets"));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(factory, Sign(CreateClaims(), algorithm: algorithm)));
     }
 
     public static TheoryData<string> InvalidTokens =>
@@ -324,15 +324,16 @@ public class AccessTokenTests
     {
         await using var factory = await CreateFactoryAsync(
             settings: new() { ["RateLimiting:SecretsGet:PermitLimit"] = "2" });
+        await AddPolicyAsync(factory, "*");
         var renamed = CreateClaims();
         renamed["preferred_username"] = "alice-renamed";
         var otherUser = CreateClaims();
         otherUser["sub"] = Guid.NewGuid().ToString();
 
-        Assert.Equal(HttpStatusCode.OK, await GetAsync(factory, Sign(CreateClaims()), "/api/secrets"));
-        Assert.Equal(HttpStatusCode.OK, await GetAsync(factory, Sign(renamed), "/api/secrets"));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(factory, Sign(CreateClaims())));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(factory, Sign(renamed)));
 
-        Assert.Equal(HttpStatusCode.TooManyRequests, await GetAsync(factory, Sign(CreateClaims()), "/api/secrets"));
-        Assert.Equal(HttpStatusCode.OK, await GetAsync(factory, Sign(otherUser), "/api/secrets"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, await GetAsync(factory, Sign(CreateClaims())));
+        Assert.Equal(HttpStatusCode.OK, await GetAsync(factory, Sign(otherUser)));
     }
 }

@@ -1,5 +1,6 @@
 using Keydral.Core.Authentication;
 using Keydral.Storage.Entities;
+using Keydral.Storage.Repositories;
 
 namespace Keydral.Core.Authorization;
 
@@ -39,14 +40,24 @@ internal sealed class PolicyRule
 
     public bool IsAllow { get; }
 
-    public bool AppliesTo(UserContext user, string resourcePath, string action, ResourceMatcher resources)
-    {
-        // An unusable value matches everything in a Deny and nothing in an Allow.
-        var matchUnusable = !IsAllow;
+    // An unusable value matches everything in a Deny and nothing in an Allow.
+    private bool MatchUnusable => !IsAllow;
 
-        // The resource comes last, because its pattern is compiled when it is first used.
-        return (_principal?.Matches(user) ?? matchUnusable)
-            && (_actions?.Any(policyAction => PolicyActions.Covers(policyAction, action)) ?? matchUnusable)
-            && (resources.Matches(_resourcePattern, resourcePath) ?? matchUnusable);
-    }
+    /// <summary>
+    /// Whether the policy applies to the user and the action, for the resources that its pattern matches.
+    /// </summary>
+    public bool AppliesTo(UserContext user, string action) =>
+        (_principal?.Matches(user) ?? MatchUnusable)
+        && (_actions?.Any(policyAction => PolicyActions.Covers(policyAction, action)) ?? MatchUnusable);
+
+    // The resource comes last, because its pattern is compiled when it is first used.
+    public bool AppliesTo(UserContext user, string resourcePath, string action, ResourceMatcher resources) =>
+        AppliesTo(user, action)
+        && (resources.Matches(_resourcePattern, resourcePath) ?? MatchUnusable);
+
+    /// <summary>
+    /// The resources of the policy for use in a query, or null if there are none.
+    /// </summary>
+    public SqlResourcePattern? GetSqlPattern(ResourceMatcher resources) =>
+        resources.ToSql(_resourcePattern) ?? (MatchUnusable ? SqlResourcePattern.Everything : null);
 }

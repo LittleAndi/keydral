@@ -184,6 +184,8 @@ public class AuditEntriesTests
     {
         using var factory = await CreateFactoryAsync();
         using var client = CreateReader(factory);
+        // Without policies the list needs no query. SQLite cannot run it.
+        await factory.ExecuteSqlAsync("DELETE FROM Policies");
 
         var (status, _) = await SqliteApiFactory.SendAsync(client, "GET", path);
         var entry = Assert.Single(await factory.GetEntriesAsync());
@@ -547,6 +549,8 @@ public class AuditEntriesTests
     {
         using var factory = await CreateFactoryAsync();
         using var client = CreateAdmin(factory);
+        // Without policies the list needs no query. SQLite cannot run it.
+        await factory.ExecuteSqlAsync("DELETE FROM Policies");
         await factory.RejectAsync("INSERT ON AuditLogs");
 
         var (status, _) = await SqliteApiFactory.SendAsync(client, "GET", path);

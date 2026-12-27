@@ -175,9 +175,24 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     }
 
     /// <summary>
-    /// Get non-deleted secrets matching advanced search filters.
+    /// Get a page of the non-deleted secrets that the filter includes, by name, and how many there are in total.
     /// </summary>
-    public async Task<IEnumerable<Secret>> GetSecretsFilteredAsync(
+    public Task<(IEnumerable<Secret> Items, int TotalCount)> GetReadableSecretsAsync(
+        ResourceFilter readable,
+        int pageNumber,
+        int pageSize,
+        CancellationToken cancellationToken = default)
+    {
+        return GetPageAsync(
+            readable, ReadableSecrets(readable).OrderBy(secret => secret.Name), pageNumber, pageSize, cancellationToken);
+    }
+
+    /// <summary>
+    /// Get a page of the non-deleted secrets that the filter includes and that match advanced search filters,
+    /// last updated first, and how many there are in total.
+    /// </summary>
+    public Task<(IEnumerable<Secret> Items, int TotalCount)> SearchReadableSecretsAsync(
+        ResourceFilter readable,
         string? query,
         string? namePattern,
         string? description,
@@ -187,13 +202,82 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
         DateTime? updatedAfter,
         DateTime? updatedBefore,
         string? createdBy,
+        int pageNumber,
+        int pageSize,
         CancellationToken cancellationToken = default)
     {
-        return await BuildFilteredQuery(query, namePattern, description, tags, createdAfter, createdBefore, updatedAfter, updatedBefore, createdBy)
-            .ToListAsync(cancellationToken);
+        return GetPageAsync(
+            readable,
+            BuildFilteredQuery(readable, query, namePattern, description, tags, createdAfter, createdBefore, updatedAfter, updatedBefore, createdBy),
+            pageNumber,
+            pageSize,
+            cancellationToken);
     }
 
+    private static async Task<(IEnumerable<Secret> Items, int TotalCount)> GetPageAsync(
+        ResourceFilter readable, IQueryable<Secret> secrets, int pageNumber, int pageSize, CancellationToken cancellationToken)
+    {
+        if (readable.Allow.Count == 0)
+            return ([], 0);
+
+        var totalCount = await secrets.CountAsync(cancellationToken);
+        var items = await secrets
+            .Skip((pageNumber - 1) * pageSize)
+            .Take(pageSize)
+            .Select(secret => new Secret
+            {
+                Id = secret.Id,
+                Name = secret.Name,
+                Description = secret.Description,
+                Tags = secret.Tags,
+                CurrentVersion = secret.CurrentVersion,
+                CreatedAt = secret.CreatedAt,
+                CreatedBy = secret.CreatedBy,
+                UpdatedAt = secret.UpdatedAt
+            })
+            .ToListAsync(cancellationToken);
+
+        return (items, totalCount);
+    }
+
+    /// <summary>
+    /// The non-deleted secrets that the filter includes. The path is built and compared in the same way as in
+    /// the policy engine: exactly, also if the name column ignores case. The patterns are parameters, so the
+    /// SQL text is always the same.
+    /// </summary>
+    private IQueryable<Secret> ReadableSecrets(ResourceFilter readable)
+    {
+        var (allowLike, allowDeeper, allowRegex) = ToColumns(readable.Allow);
+        var (denyLike, denyDeeper, denyRegex) = ToColumns(readable.Deny);
+
+        return Context.Secrets
+            .FromSql(
+                $"""
+                SELECT s.*
+                FROM "Secrets" AS s
+                CROSS JOIN LATERAL (SELECT ('/secrets/' || s."Name") COLLATE "C" AS path) AS r
+                WHERE EXISTS (
+                    SELECT 1
+                    FROM unnest({allowLike}, {allowDeeper}, {allowRegex}) AS p(pattern, deeper, regex)
+                    WHERE r.path LIKE p.pattern
+                      AND (p.deeper IS NULL OR r.path NOT LIKE p.deeper OR r.path ~ p.regex))
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM unnest({denyLike}, {denyDeeper}, {denyRegex}) AS p(pattern, deeper, regex)
+                    WHERE r.path LIKE p.pattern
+                      AND (p.deeper IS NULL OR r.path NOT LIKE p.deeper OR r.path ~ p.regex))
+                """)
+            .AsNoTracking()
+            .Where(secret => !secret.IsDeleted);
+    }
+
+    private static (string[] Like, string?[] Deeper, string?[] Regex) ToColumns(IReadOnlyList<SqlResourcePattern> patterns) =>
+        (patterns.Select(pattern => pattern.Like).ToArray(),
+            patterns.Select(pattern => pattern.Deeper).ToArray(),
+            patterns.Select(pattern => pattern.Regex).ToArray());
+
     internal IQueryable<Secret> BuildFilteredQuery(
+        ResourceFilter readable,
         string? query,
         string? namePattern,
         string? description,
@@ -204,9 +288,7 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
         DateTime? updatedBefore,
         string? createdBy)
     {
-        var secretQuery = Context.Secrets
-            .AsNoTracking()
-            .Where(secret => !secret.IsDeleted);
+        var secretQuery = ReadableSecrets(readable);
 
         if (!string.IsNullOrWhiteSpace(query))
         {
@@ -270,7 +352,8 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
                 secret.CreatedBy != null && EF.Functions.ILike(secret.CreatedBy, BuildContainsPattern(createdBy), LikeEscape));
         }
 
-        return secretQuery.OrderByDescending(secret => secret.UpdatedAt);
+        // The name makes the order, and with it the pages, the same in every request.
+        return secretQuery.OrderByDescending(secret => secret.UpdatedAt).ThenBy(secret => secret.Name);
     }
 
     /// <summary>

@@ -10,7 +10,8 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Keydral.API.Tests;
 
 /// <summary>
-/// Checks over HTTP that every secret operation follows the stored policies.
+/// Checks over HTTP that every operation on a single secret follows the stored policies. Lists and searches
+/// are checked in <see cref="PostgreSqlSecretPermissionTests"/>, because the database selects their secrets.
 /// </summary>
 public class PolicyEnforcementTests
 {
@@ -60,15 +61,6 @@ public class PolicyEnforcementTests
         factory.MockPolicyRepository
             .Setup(repository => repository.GetActivePoliciesAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(policies);
-        factory.MockSecretRepository
-            .Setup(repository => repository.GetActiveSecretsAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(secrets);
-        factory.MockSecretRepository
-            .Setup(repository => repository.GetSecretsFilteredAsync(
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(),
-                It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(), It.IsAny<DateTime?>(),
-                It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(secrets);
         factory.MockSecretRepository
             .Setup(repository => repository.GetByNameAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string name, CancellationToken _) => secrets.SingleOrDefault(secret => secret.Name == name));
@@ -175,7 +167,7 @@ public class PolicyEnforcementTests
 
     [Theory]
     [MemberData(nameof(PrincipalsOfUser))]
-    public async Task Deny_AppliesToVersionsListAndSearch(string principal)
+    public async Task Deny_AppliesToVersions(string principal)
     {
         using var allowed = await CreateFactoryAsync(AllowAll);
         using var denied = await CreateFactoryAsync(
@@ -187,22 +179,11 @@ public class PolicyEnforcementTests
 
         Assert.Equal(1, (await allowedClient.GetFromJsonAsync<JsonElement>("/api/secrets/db-password/versions")).GetArrayLength());
         Assert.Equal(HttpStatusCode.Forbidden, await SendAsync(deniedClient, "GET", "/api/secrets/db-password/versions"));
-
-        foreach (var (path, section) in new[]
-        {
-            ("/api/secrets", null),
-            ("/api/secrets/search?q=e", null),
-            ("/api/search?q=e", "secrets")
-        })
-        {
-            Assert.Equal((2, "db-password,api-key"), await GetPageAsync(allowedClient, path, section));
-            Assert.Equal((1, "api-key"), await GetPageAsync(deniedClient, path, section));
-        }
     }
 
     [Theory]
     [MemberData(nameof(PrincipalsOfUser))]
-    public async Task Allow_AppliesToSingleSecretAndList(string principal)
+    public async Task Allow_AppliesToItsPrincipalAndPattern(string principal)
     {
         using var factory = await CreateFactoryAsync(NewPolicy(principal, "Allow", "secrets:read", "/secrets/db-*"));
         using var client = CreateClient(factory);
@@ -210,8 +191,9 @@ public class PolicyEnforcementTests
 
         Assert.Equal(HttpStatusCode.OK, await SendAsync(client, "GET", "/api/secrets/db-password"));
         Assert.Equal(HttpStatusCode.Forbidden, await SendAsync(client, "GET", "/api/secrets/api-key"));
-        Assert.Equal((1, "db-password"), await GetPageAsync(client, "/api/secrets", null));
-        Assert.Equal(principal == "*" ? (1, "db-password") : (0, ""), await GetPageAsync(otherClient, "/api/secrets", null));
+        Assert.Equal(
+            principal == "*" ? HttpStatusCode.OK : HttpStatusCode.Forbidden,
+            await SendAsync(otherClient, "GET", "/api/secrets/db-password"));
     }
 
     /// <summary>
@@ -325,15 +307,5 @@ public class PolicyEnforcementTests
             Times.Once);
         factory.MockAuditLogRepository.Verify(
             repository => repository.AddAsync(It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    private static async Task<(int TotalCount, string Names)> GetPageAsync(HttpClient client, string path, string? section)
-    {
-        var page = await client.GetFromJsonAsync<JsonElement>(path);
-        if (section != null)
-            page = page.GetProperty(section);
-
-        var names = page.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("name").GetString());
-        return (page.GetProperty("totalCount").GetInt32(), string.Join(',', names));
     }
 }

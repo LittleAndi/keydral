@@ -97,13 +97,13 @@ public static class SecretEndpoints
 
         try
         {
-            // Get all secrets (we'll filter by permission)
-            var secrets = await secretRepository.GetActiveSecretsAsync();
-            var allowedSecrets = await SearchEndpoints.FilterReadableSecretsAsync(secrets, userContext, policyEngine);
-            var response = SearchFilterService.Paginate(
-                allowedSecrets.Select(SearchFilterService.ToSecretListItem),
-                pageNumber,
-                pageSize);
+            var (safePageNumber, safePageSize) = SearchFilterService.NormalizePaging(pageNumber, pageSize);
+            var response = await SearchEndpoints.GetReadablePageAsync(
+                userContext,
+                policyEngine,
+                safePageNumber,
+                safePageSize,
+                readable => secretRepository.GetReadableSecretsAsync(readable, safePageNumber, safePageSize));
 
             return TypedResults.Ok(response);
         }
@@ -144,6 +144,7 @@ public static class SecretEndpoints
             var createdBeforeFilter = ParseUtcDateFilter(createdBefore, endOfDay: true);
             var updatedAfterFilter = ParseUtcDateFilter(updatedAfter, endOfDay: false);
             var updatedBeforeFilter = ParseUtcDateFilter(updatedBefore, endOfDay: true);
+            var (safePageNumber, safePageSize) = SearchFilterService.NormalizePaging(pageNumber, pageSize);
             var searchRequest = new SecretSearchRequest
             {
                 Query = query,
@@ -153,24 +154,12 @@ public static class SecretEndpoints
                 UpdatedAfter = updatedAfterFilter,
                 UpdatedBefore = updatedBeforeFilter,
                 CreatedBy = createdBy,
-                PageNumber = pageNumber,
-                PageSize = pageSize
+                PageNumber = safePageNumber,
+                PageSize = safePageSize
             };
 
-            var filteredSecretCandidates = await secretRepository.GetSecretsFilteredAsync(
-                searchRequest.Query,
-                searchRequest.NamePattern,
-                searchRequest.Description,
-                searchRequest.Tags,
-                searchRequest.CreatedAfter,
-                searchRequest.CreatedBefore,
-                searchRequest.UpdatedAfter,
-                searchRequest.UpdatedBefore,
-                searchRequest.CreatedBy);
-            var allowedSecrets = await SearchEndpoints.FilterReadableSecretsAsync(filteredSecretCandidates, userContext, policyEngine);
-            var filteredSecrets = allowedSecrets.Select(SearchFilterService.ToSecretListItem);
-
-            return TypedResults.Ok(SearchFilterService.Paginate(filteredSecrets, pageNumber, pageSize));
+            return TypedResults.Ok(await SearchEndpoints.SearchReadableSecretsAsync(
+                searchRequest, userContext, secretRepository, policyEngine));
         }
         catch (BadHttpRequestException ex)
         {
