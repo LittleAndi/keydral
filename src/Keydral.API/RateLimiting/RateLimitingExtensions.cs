@@ -45,8 +45,8 @@ public sealed record EndpointRateLimitPolicy(string PolicyName);
 public static class RateLimitingExtensions
 {
     // Policy name constants referenced by endpoint metadata and the header middleware.
-    public const string GetSecretsPolicy   = "get-secrets";
-    public const string PostSecretsPolicy  = "post-secrets";
+    public const string GetSecretsPolicy = "get-secrets";
+    public const string PostSecretsPolicy = "post-secrets";
     public const string GetAuditLogsPolicy = "get-audit-logs";
 
     /// <summary>DI key of the per-IP limiter used by <see cref="PerIpRateLimitMiddleware"/>.</summary>
@@ -93,11 +93,11 @@ public static class RateLimitingExtensions
             var cfg = sp.GetRequiredService<IConfiguration>().GetSection("RateLimiting");
             return new RateLimitPolicyStore(new Dictionary<string, RateLimitPolicyInfo>
             {
-                [GetSecretsPolicy]   = new(cfg.GetValue("SecretsGet:PermitLimit",   100),
-                                           cfg.GetValue("SecretsGet:WindowSeconds",  60)),
-                [PostSecretsPolicy]  = new(cfg.GetValue("SecretsPost:PermitLimit",   10),
-                                           cfg.GetValue("SecretsPost:WindowSeconds",  60)),
-                [GetAuditLogsPolicy] = new(cfg.GetValue("AuditLogsGet:PermitLimit",  50),
+                [GetSecretsPolicy] = new(cfg.GetValue("SecretsGet:PermitLimit", 100),
+                                         cfg.GetValue("SecretsGet:WindowSeconds", 60)),
+                [PostSecretsPolicy] = new(cfg.GetValue("SecretsPost:PermitLimit", 10),
+                                          cfg.GetValue("SecretsPost:WindowSeconds", 60)),
+                [GetAuditLogsPolicy] = new(cfg.GetValue("AuditLogsGet:PermitLimit", 50),
                                            cfg.GetValue("AuditLogsGet:WindowSeconds", 60)),
             });
         });
