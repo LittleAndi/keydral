@@ -387,8 +387,11 @@ namespace Keydral.Storage.Migrations
             modelBuilder.Entity("Keydral.Storage.Entities.SecretVersion", b =>
                 {
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<string>("AuthenticationTag")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<string>("ChangeDescription")
                         .HasColumnType("text");
@@ -399,12 +402,28 @@ namespace Keydral.Storage.Migrations
                     b.Property<string>("CreatedBy")
                         .HasColumnType("text");
 
+                    b.Property<string>("EncryptedDataKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("EncryptedValue")
                         .IsRequired()
                         .HasColumnType("text");
 
                     b.Property<Guid>("EncryptionKeyId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("InitializationVector")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("KeyAuthenticationTag")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("KeyInitializationVector")
+                        .IsRequired()
+                        .HasColumnType("text");
 
                     b.Property<Guid>("SecretId")
                         .HasColumnType("uuid");

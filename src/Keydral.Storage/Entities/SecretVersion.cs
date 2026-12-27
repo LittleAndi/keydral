@@ -1,8 +1,9 @@
 namespace Keydral.Storage.Entities;
 
 /// <summary>
-/// Represents a version of a secret.
-/// Enables retrieving historical secret values without exposing sensitive data.
+/// Represents a version of a secret, with everything except the master key that is needed to decrypt it.
+/// The encrypted value is tied to this version number, so it cannot be used for another version without
+/// encrypting it again.
 /// </summary>
 public class SecretVersion
 {
@@ -30,6 +31,31 @@ public class SecretVersion
     /// Encrypted secret value for this specific version.
     /// </summary>
     public string EncryptedValue { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Encrypted data encryption key (encrypted with master key, base64).
+    /// </summary>
+    public string EncryptedDataKey { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Initialization vector for the encrypted data (base64).
+    /// </summary>
+    public string InitializationVector { get; set; } = string.Empty;
+
+    /// <summary>
+    /// GCM authentication tag for the encrypted data (base64).
+    /// </summary>
+    public string AuthenticationTag { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Initialization vector for the encrypted data key (base64).
+    /// </summary>
+    public string KeyInitializationVector { get; set; } = string.Empty;
+
+    /// <summary>
+    /// GCM authentication tag for the encrypted data key (base64).
+    /// </summary>
+    public string KeyAuthenticationTag { get; set; } = string.Empty;
 
     /// <summary>
     /// Reference to the master key that encrypted the data key of this version.

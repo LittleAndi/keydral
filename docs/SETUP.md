@@ -681,7 +681,7 @@ This detects some changes made directly in the database, but not all:
 
 Restrict write access to the database for this reason.
 
-**The `EncryptionKeys` table lists the master keys that have protected a secret.** It holds IDs and metadata, never keys. The API adds a row in the same transaction as the first secret that uses a master key. The encrypted data keys are stored with the secrets.
+**The `EncryptionKeys` table lists the master keys that have protected a secret.** It holds IDs and metadata, never keys. The API adds a row in the same transaction as the first secret that uses a master key. The encrypted data keys are stored with the secrets and their versions.
 
 **The ID of a master key is calculated from the key** with a one-way function (HMAC-SHA256). The same key has the same ID in every installation, and another key has another ID. The ID does not reveal the key and can be logged. To see which master key protects each secret:
 
@@ -700,6 +700,7 @@ ORDER BY s."Name";
 - Reading a secret that another master key protects returns `500`, and the audit log has a `FAILED` entry. The application log names both keys: `The value was encrypted with master key <ID>, but the loaded master key is <ID>`.
 - Put the earlier key back and restart the API to read those secrets again.
 - Updating a secret stores the new value with the new key. The earlier value is not needed for that.
+- Earlier versions of a secret stay encrypted with the key that was in use when they were stored. Restoring one of them returns `500` unless that key is loaded, so keep a backup of every master key whose versions you may need.
 
 ### appsettings.Development.json
 

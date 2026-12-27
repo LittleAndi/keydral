@@ -23,15 +23,16 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     }
 
     /// <summary>
-    /// Add a new secret together with its audit entry, and register its master key if necessary.
+    /// Add a new secret together with its versions and its audit entry, and register its master key if necessary.
     /// </summary>
     /// <exception cref="SecretNameTakenException">Another secret has the name. Nothing was saved.</exception>
     public override async Task<Secret> AddWithAuditAsync(Secret entity, AuditLog auditLog, CancellationToken cancellationToken = default)
     {
         try
         {
-            return await SaveWithMasterKeyAsync(
+            return await SaveValueAsync(
                 entity.EncryptionKeyId,
+                replacedVersion: null,
                 () => base.AddWithAuditAsync(entity, auditLog, cancellationToken),
                 cancellationToken);
         }
@@ -46,30 +47,67 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     }
 
     /// <summary>
-    /// Update a secret together with its audit entry, and register the master key of a new value if necessary.
+    /// Update a secret together with its audit entry. If the value changes, its new version is saved with it,
+    /// and its master key is registered if necessary.
     /// </summary>
-    public override Task<Secret> UpdateWithAuditAsync(Secret entity, AuditLog auditLog, CancellationToken cancellationToken = default) =>
-        Context.Entry(entity).Property(secret => secret.EncryptedValue).IsModified
-            ? SaveWithMasterKeyAsync(
+    /// <exception cref="DbUpdateConcurrencyException">
+    /// Another request changed the secret after it was loaded. Nothing was saved.
+    /// </exception>
+    public override async Task<Secret> UpdateWithAuditAsync(Secret entity, AuditLog auditLog, CancellationToken cancellationToken = default)
+    {
+        var entry = Context.Entry(entity);
+        if (!entry.Property(secret => secret.EncryptedValue).IsModified)
+            return await base.UpdateWithAuditAsync(entity, auditLog, cancellationToken);
+
+        var replacedVersion = entry.Property(secret => secret.CurrentVersion).OriginalValue;
+        try
+        {
+            return await SaveValueAsync(
                 entity.EncryptionKeyId,
+                (entity.Id, replacedVersion),
                 () => base.UpdateWithAuditAsync(entity, auditLog, cancellationToken),
-                cancellationToken)
-            : base.UpdateWithAuditAsync(entity, auditLog, cancellationToken);
+                cancellationToken);
+        }
+        catch (DbUpdateException ex) when (ex is not DbUpdateConcurrencyException)
+        {
+            // The version can be inserted before the secret is updated. If another request has already saved a
+            // version with this number, that insert fails before the concurrency token is checked.
+            if (await VersionExistsAsync(entity.Id, entity.CurrentVersion, cancellationToken))
+                throw new DbUpdateConcurrencyException("The version was saved by another request", ex);
+            throw;
+        }
+    }
 
     /// <summary>
-    /// Save a secret whose master key may not be registered yet. A new registration and the secret are saved
-    /// in one transaction.
+    /// Save a secret with a new value. Its master key may not be registered yet, and the version that it
+    /// replaces may not be stored. What is missing is added in the same transaction.
     /// </summary>
-    private async Task<Secret> SaveWithMasterKeyAsync(Guid masterKeyId, Func<Task<Secret>> save, CancellationToken cancellationToken)
+    private async Task<Secret> SaveValueAsync(
+        Guid masterKeyId, (Guid SecretId, int Number)? replacedVersion, Func<Task<Secret>> save, CancellationToken cancellationToken)
     {
-        if (await Context.EncryptionKeys.AnyAsync(key => key.Id == masterKeyId, cancellationToken))
+        var isKeyRegistered = await Context.EncryptionKeys.AnyAsync(key => key.Id == masterKeyId, cancellationToken);
+        var isReplacedVersionStored = replacedVersion is not { } replaced
+            || await VersionExistsAsync(replaced.SecretId, replaced.Number, cancellationToken);
+        if (isKeyRegistered && isReplacedVersionStored)
             return await save();
 
-        var masterKey = new EncryptionKey { Id = masterKeyId, KeyId = masterKeyId.ToString() };
         await using var transaction = await Context.Database.BeginTransactionAsync(cancellationToken);
+        if (!isReplacedVersionStored)
+            await StoreCurrentVersionAsync(replacedVersion!.Value.SecretId, replacedVersion.Value.Number, cancellationToken);
+        if (!isKeyRegistered)
+            await RegisterMasterKeyAsync(masterKeyId, cancellationToken);
+        var saved = await save();
+        await transaction.CommitAsync(cancellationToken);
+        return saved;
+    }
 
-        // Another request, possibly to another API instance, can register the same key at the same time. This
-        // waits until that request has saved or failed, and then does nothing or adds the row.
+    /// <summary>
+    /// Register a master key. Another request, possibly to another API instance, can register the same key at
+    /// the same time. This waits until that request has saved or failed, and then does nothing or adds the row.
+    /// </summary>
+    private async Task RegisterMasterKeyAsync(Guid masterKeyId, CancellationToken cancellationToken)
+    {
+        var masterKey = new EncryptionKey { Id = masterKeyId, KeyId = masterKeyId.ToString() };
         await Context.Database.ExecuteSqlAsync(
             $"""
             INSERT INTO "EncryptionKeys" ("Id", "KeyId", "Algorithm", "IsActive", "CreatedAt")
@@ -77,10 +115,43 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
             ON CONFLICT DO NOTHING
             """,
             cancellationToken);
-        var saved = await save();
-        await transaction.CommitAsync(cancellationToken);
-        return saved;
     }
+
+    /// <summary>
+    /// Copy the stored value of a secret to its version history before it is replaced. This is only needed for
+    /// values saved by an API instance without version history, after the migration SecretVersionEncryption
+    /// copied the others. A value that cannot be decrypted, because a field or its master key is missing, is
+    /// not copied.
+    /// </summary>
+    private async Task StoreCurrentVersionAsync(Guid secretId, int versionNumber, CancellationToken cancellationToken)
+    {
+        await Context.Database.ExecuteSqlAsync(
+            $"""
+            INSERT INTO "SecretVersions" (
+                "Id", "SecretId", "VersionNumber", "EncryptedValue", "EncryptedDataKey", "InitializationVector",
+                "AuthenticationTag", "KeyInitializationVector", "KeyAuthenticationTag", "EncryptionKeyId",
+                "CreatedAt", "CreatedBy")
+            SELECT
+                {Guid.NewGuid()}, s."Id", s."CurrentVersion", s."EncryptedValue", s."EncryptedDataKey", s."InitializationVector",
+                s."AuthenticationTag", s."KeyInitializationVector", s."KeyAuthenticationTag", s."EncryptionKeyId",
+                s."UpdatedAt", CASE WHEN s."CurrentVersion" = 1 THEN s."CreatedBy" END
+            FROM "Secrets" s
+            JOIN "EncryptionKeys" k ON k."Id" = s."EncryptionKeyId"
+            WHERE s."Id" = {secretId}
+              AND s."CurrentVersion" = {versionNumber}
+              AND s."EncryptedDataKey" IS NOT NULL
+              AND s."InitializationVector" IS NOT NULL
+              AND s."AuthenticationTag" IS NOT NULL
+              AND s."KeyInitializationVector" IS NOT NULL
+              AND s."KeyAuthenticationTag" IS NOT NULL
+            ON CONFLICT DO NOTHING
+            """,
+            cancellationToken);
+    }
+
+    private Task<bool> VersionExistsAsync(Guid secretId, int versionNumber, CancellationToken cancellationToken) =>
+        Context.SecretVersions.AnyAsync(
+            version => version.SecretId == secretId && version.VersionNumber == versionNumber, cancellationToken);
 
     /// <summary>
     /// Get a secret by name.
@@ -246,13 +317,23 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     }
 
     /// <summary>
-    /// Get all versions of a secret.
+    /// Get all versions of a secret, without their encrypted values.
     /// </summary>
     public async Task<IEnumerable<SecretVersion>> GetSecretVersionsAsync(Guid secretId, CancellationToken cancellationToken = default)
     {
         return await Context.SecretVersions
             .Where(v => v.SecretId == secretId)
             .OrderBy(v => v.VersionNumber)
+            .Select(v => new SecretVersion
+            {
+                Id = v.Id,
+                SecretId = v.SecretId,
+                VersionNumber = v.VersionNumber,
+                EncryptionKeyId = v.EncryptionKeyId,
+                CreatedAt = v.CreatedAt,
+                ChangeDescription = v.ChangeDescription,
+                CreatedBy = v.CreatedBy
+            })
             .ToListAsync(cancellationToken);
     }
 
@@ -262,17 +343,8 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     public async Task<SecretVersion?> GetSecretVersionAsync(Guid secretId, int versionNumber, CancellationToken cancellationToken = default)
     {
         return await Context.SecretVersions
+            .AsNoTracking()
             .FirstOrDefaultAsync(v => v.SecretId == secretId && v.VersionNumber == versionNumber, cancellationToken);
-    }
-
-    /// <summary>
-    /// Create a new version of a secret.
-    /// </summary>
-    public async Task<SecretVersion> AddSecretVersionAsync(SecretVersion version, CancellationToken cancellationToken = default)
-    {
-        var entry = await Context.SecretVersions.AddAsync(version, cancellationToken);
-        await Context.SaveChangesAsync(cancellationToken);
-        return entry.Entity;
     }
 
     /// <summary>

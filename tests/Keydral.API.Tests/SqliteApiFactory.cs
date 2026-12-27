@@ -20,6 +20,7 @@ public sealed class SqliteApiFactory : DatabaseApiFactory
 {
     public const string SecretName = "app-key";
     public const string SecretValue = "stored-plaintext-5d1c";
+    public const string EarlierValue = "earlier-plaintext-90ab";
 
     private readonly string _connectionString;
     private readonly SqliteConnection _keepAlive;
@@ -96,14 +97,15 @@ public sealed class SqliteApiFactory : DatabaseApiFactory
     protected override IEnumerable<IInterceptor> Interceptors => [_saves];
 
     /// <summary>
-    /// Store one secret with one version, a policy that lets the role secret-writer use every secret,
+    /// Store one secret with its versions 1 and 3, a policy that lets the role secret-writer use every secret,
     /// and <see cref="StoredPolicy"/>.
     /// </summary>
     public async Task SeedAsync()
     {
         const int version = 3;
-        var encrypted = await Services.GetRequiredService<IEncryptionService>()
-            .EncryptAsync(SecretValue, new EncryptionContext(SecretId, SecretName, version));
+        var encryption = Services.GetRequiredService<IEncryptionService>();
+        var encrypted = await encryption.EncryptAsync(SecretValue, new EncryptionContext(SecretId, SecretName, version));
+        var earlier = await encryption.EncryptAsync(EarlierValue, new EncryptionContext(SecretId, SecretName, 1));
 
         await using var context = CreateContext();
         context.EncryptionKeys.Add(new EncryptionKey
@@ -124,13 +126,22 @@ public sealed class SqliteApiFactory : DatabaseApiFactory
             EncryptionKeyId = encrypted.EncryptionKeyId,
             CurrentVersion = version
         });
-        context.SecretVersions.Add(new SecretVersion
+        foreach (var (number, value) in new[] { (1, earlier), (version, encrypted) })
         {
-            SecretId = SecretId,
-            VersionNumber = 1,
-            EncryptedValue = "unused",
-            EncryptionKeyId = encrypted.EncryptionKeyId
-        });
+            context.SecretVersions.Add(new SecretVersion
+            {
+                SecretId = SecretId,
+                VersionNumber = number,
+                EncryptedValue = value.EncryptedData,
+                EncryptedDataKey = value.EncryptedDataKey,
+                InitializationVector = value.InitializationVector,
+                AuthenticationTag = value.AuthenticationTag,
+                KeyInitializationVector = value.KeyInitializationVector,
+                KeyAuthenticationTag = value.KeyAuthenticationTag,
+                EncryptionKeyId = value.EncryptionKeyId
+            });
+        }
+
         context.Policies.Add(StoredPolicy);
         context.Policies.Add(NewWriterPolicy());
         await context.SaveChangesAsync();
@@ -160,6 +171,7 @@ public sealed class SqliteApiFactory : DatabaseApiFactory
         return JsonSerializer.Serialize(new
         {
             Secrets = await context.Secrets.AsNoTracking().OrderBy(secret => secret.Id).ToListAsync(),
+            Versions = await context.SecretVersions.AsNoTracking().OrderBy(version => version.Id).ToListAsync(),
             Policies = await context.Policies.AsNoTracking().OrderBy(policy => policy.Id).ToListAsync(),
             MasterKeys = await context.EncryptionKeys.AsNoTracking().OrderBy(key => key.Id).ToListAsync()
         });

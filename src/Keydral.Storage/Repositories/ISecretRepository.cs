@@ -49,7 +49,7 @@ public interface ISecretRepository : IAuditedRepository<Secret>
     Task<bool> IsNameOfDeletedSecretAsync(string name, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get all versions of a secret.
+    /// Get all versions of a secret, without their encrypted values.
     /// </summary>
     Task<IEnumerable<SecretVersion>> GetSecretVersionsAsync(Guid secretId, CancellationToken cancellationToken = default);
 
@@ -57,11 +57,6 @@ public interface ISecretRepository : IAuditedRepository<Secret>
     /// Get a specific version of a secret.
     /// </summary>
     Task<SecretVersion?> GetSecretVersionAsync(Guid secretId, int versionNumber, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Create a new version of a secret.
-    /// </summary>
-    Task<SecretVersion> AddSecretVersionAsync(SecretVersion version, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Soft-delete a secret (mark as deleted without removing from DB).
