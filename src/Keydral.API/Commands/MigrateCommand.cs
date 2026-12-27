@@ -47,22 +47,16 @@ internal static class MigrateCommand
     /// <returns>The exit code: 0 when the database is up to date, otherwise 1.</returns>
     public static async Task<int> RunAsync(string? connectionString, string? apiUser, Serilog.ILogger logger)
     {
-        if (string.IsNullOrWhiteSpace(connectionString))
-        {
-            logger.Error("The migration failed. {Reason}", DatabaseConnection.Missing);
-            return 1;
-        }
-
         NpgsqlConnectionStringBuilder target;
         try
         {
+            target = DatabaseConnection.Parse(connectionString);
             // Without pooling, closing the connection ends the session, which releases the lock.
-            target = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false };
+            target.Pooling = false;
         }
-        catch (Exception)
+        catch (InvalidOperationException ex)
         {
-            // The exception can quote a part of the connection string, which holds the password.
-            logger.Error("The migration failed: the connection string is not valid. Use the format Host=...;Database=...;Username=...;Password=...");
+            logger.Error("The migration failed. {Reason}", ex.Message);
             return 1;
         }
 
