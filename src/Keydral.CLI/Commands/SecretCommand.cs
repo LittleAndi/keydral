@@ -285,21 +285,54 @@ public class SecretCommand
 
     private async Task<int> ListVersionsAsync(SecretsApiClient client)
     {
-        var asJson = _args.Length == 2 && _args[1] == "--json";
-        if (_args.Length != 1 && !asJson)
+        var asJson = false;
+        int? pageNumber = null;
+        int? pageSize = null;
+        var isValid = _args.Length > 0;
+        for (var index = 1; index < _args.Length; index++)
         {
-            _console.MarkupLine("[yellow]Usage:[/] keydral secret versions <name> [[--json]]");
+            switch (_args[index])
+            {
+                case "--page-number":
+                    pageNumber = ParsePositiveInt(ReadRequiredValue(_args, ref index, "--page-number"), "--page-number");
+                    break;
+                case "--page-size":
+                    pageSize = ParsePositiveInt(ReadRequiredValue(_args, ref index, "--page-size"), "--page-size");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    isValid = false;
+                    break;
+            }
+        }
+
+        if (!isValid)
+        {
+            _console.MarkupLine(
+                "[yellow]Usage:[/] keydral secret versions <name> [[--page-number <number>]] [[--page-size <size>]] [[--json]]");
             return 1;
         }
 
         var name = _args[0];
-        var versions = await client.GetSecretVersionsAsync(name);
+        // A very long history has more pages than the API allows requests per minute, so one page can be chosen.
+        var page = pageNumber is null && pageSize is null
+            ? null
+            : await client.GetSecretVersionsPageAsync(name, pageNumber ?? 1, pageSize ?? 50);
+        var versions = page?.Items ?? await client.GetSecretVersionsAsync(name);
 
         if (asJson)
         {
             // The serializer escapes control characters. A markup line would break long lines.
             _console.Profile.Out.Writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(
                 versions, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
+
+        if (versions.Count == 0 && page is { TotalCount: > 0 })
+        {
+            _console.MarkupLine($"[dim]No versions on page {page.PageNumber}. The secret has {page.TotalCount} versions.[/]");
             return 0;
         }
 
@@ -326,6 +359,8 @@ public class SecretCommand
         }
 
         _console.Write(table);
+        if (page is not null)
+            _console.MarkupLine($"[dim]Page {page.PageNumber}: {versions.Count} of {page.TotalCount} versions[/]");
         return 0;
     }
 

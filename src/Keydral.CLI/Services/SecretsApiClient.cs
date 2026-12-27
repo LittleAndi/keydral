@@ -211,19 +211,20 @@ public class SecretsApiClient
     /// </summary>
     /// <exception cref="InvalidOperationException">A page could not be fetched.</exception>
     public Task<List<SecretListItemDto>> ListSecretsAsync() =>
-        GetAllPagesAsync(paging => GetPageAsync<SecretListItemDto>($"/api/secrets?{paging}"));
+        GetAllPagesAsync((pageNumber, pageSize) =>
+            GetPageAsync<SecretListItemDto>($"/api/secrets?pageNumber={pageNumber}&pageSize={pageSize}"));
 
     /// <summary>
-    /// Get the items of every page. The function gets the query parameters for one page.
+    /// Get the items of every page. The function gets the page number and the page size.
     /// </summary>
-    private static async Task<List<T>> GetAllPagesAsync<T>(Func<string, Task<PaginatedResponse<T>>> getPage)
+    private static async Task<List<T>> GetAllPagesAsync<T>(Func<int, int, Task<PaginatedResponse<T>>> getPage)
     {
         const int pageSize = 200;
         var items = new List<T>();
 
         for (var pageNumber = 1; ; pageNumber++)
         {
-            var page = await getPage($"pageNumber={pageNumber}&pageSize={pageSize}");
+            var page = await getPage(pageNumber, pageSize);
             items.AddRange(page.Items);
 
             if (page.Items.Count == 0 || items.Count >= page.TotalCount)
@@ -306,8 +307,17 @@ public class SecretsApiClient
     /// </summary>
     /// <exception cref="InvalidOperationException">A page could not be fetched. The message tells the user why.</exception>
     public Task<List<SecretVersionDto>> GetSecretVersionsAsync(string name) =>
-        GetAllPagesAsync(paging => SendAsync<PaginatedResponse<SecretVersionDto>>(
-            HttpMethod.Get, new SecretRequest("read", name, IsChange: false), $"/versions?{paging}"));
+        GetAllPagesAsync((pageNumber, pageSize) => GetSecretVersionsPageAsync(name, pageNumber, pageSize));
+
+    /// <summary>
+    /// Get one page of the version history of a secret, oldest version first.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The request failed. The message tells the user why.</exception>
+    public Task<PaginatedResponse<SecretVersionDto>> GetSecretVersionsPageAsync(string name, int pageNumber, int pageSize) =>
+        SendAsync<PaginatedResponse<SecretVersionDto>>(
+            HttpMethod.Get,
+            new SecretRequest("read", name, IsChange: false),
+            $"/versions?pageNumber={pageNumber}&pageSize={pageSize}");
 
     /// <summary>
     /// Store the value of an earlier version as a new version.

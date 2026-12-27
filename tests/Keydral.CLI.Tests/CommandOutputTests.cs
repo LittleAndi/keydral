@@ -136,6 +136,18 @@ public class CommandOutputTests
         Assert.Equal("[]", json.Trim());
     }
 
+    [Theory]
+    [InlineData("""{"items":[{"versionNumber":3}],"pageNumber":2,"totalCount":3}""", "Page 2: 1 of 3 versions")]
+    [InlineData("""{"items":[],"pageNumber":2,"totalCount":3}""", "No versions on page 2. The secret has 3 versions.")]
+    [InlineData("""{"items":[],"pageNumber":2,"totalCount":0}""", "does not exist or has no version history")]
+    public async Task SecretVersions_WithPageOptions_ShowsOnePage(string response, string expected)
+    {
+        var output = await RunSecretAsync(
+            "versions", response, args: ["name", "--page-number", "2", "--page-size", "2"]);
+
+        Assert.Contains(expected, output);
+    }
+
     [Fact]
     public async Task SecretRestore_ShowsNewVersionAsPlainText()
     {

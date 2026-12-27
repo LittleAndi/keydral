@@ -51,6 +51,22 @@ public class ApiClientTests
     }
 
     [Fact]
+    public async Task GetSecretVersionsPage_RequestsThatPage()
+    {
+        string? path = null;
+        var client = CreateClient(request =>
+        {
+            path = request.RequestUri!.PathAndQuery;
+            return Json("""{"items":[{"versionNumber":21}],"pageNumber":3,"totalCount":50}""");
+        });
+
+        var page = await client.GetSecretVersionsPageAsync("a", 3, 10);
+
+        Assert.Equal("/api/secrets/a/versions?pageNumber=3&pageSize=10", path);
+        Assert.Equal((21, 3, 50), (Assert.Single(page.Items).VersionNumber, page.PageNumber, page.TotalCount));
+    }
+
+    [Fact]
     public async Task GetSecretVersions_WhenALaterPageFails_ReturnsNoPartialList()
     {
         var requests = 0;

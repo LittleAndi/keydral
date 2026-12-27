@@ -274,6 +274,8 @@ public class SecretFailureTests
     [Theory]
     [InlineData("versions", "Usage", Name, "--unknown")]
     [InlineData("versions", "Usage", Name, "--json", "more")]
+    [InlineData("versions", "must be a positive integer", Name, "--page-number", "0")]
+    [InlineData("versions", "Missing value", Name, "--page-size")]
     [InlineData("restore", "Usage", Name)]
     [InlineData("restore", "Usage", Name, "1", "more")]
     [InlineData("restore", "must be a positive integer", Name, "0")]
@@ -289,6 +291,23 @@ public class SecretFailureTests
         Assert.Equal(1, exitCode);
         Assert.Contains(expected, output);
         Assert.Empty(server.Requests);
+    }
+
+    /// <summary>
+    /// The answer always says that there are more versions, so following the pages would send more requests.
+    /// </summary>
+    [Theory]
+    [InlineData("--page-number", "2")]
+    [InlineData("--page-size", "1")]
+    [InlineData("--page-number", "2", "--page-size", "1", "--json")]
+    public async Task Versions_WithPageOptions_RequestsOnePage(params string[] options)
+    {
+        using var server = new StubServer(HttpStatusCode.OK, """{"items":[{"versionNumber":1}],"totalCount":3}""");
+
+        var (exitCode, _) = await RunAsync(server.Url, "versions", [Name, .. options]);
+
+        Assert.Equal(0, exitCode);
+        Assert.Single(server.Requests);
     }
 
     private static SecretsApiClient CreateClient(

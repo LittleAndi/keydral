@@ -327,10 +327,11 @@ Values that were replaced before version history was added are not in the list: 
 - `createdBy`: The user who stored this version. `null` if that is not known
 - A secret that does not exist, or is deleted, has an empty list with `totalCount` 0
 
-The CLI shows every page. Add `--json` for the versions as a JSON array:
+The CLI shows every page, or one page with `--page-number` or `--page-size`. Use these for a history with more pages than the [rate limit](#rate-limiting) allows requests. Add `--json` for the versions as a JSON array:
 
 ```bash
 keydral secret versions db-password
+keydral secret versions db-password --page-number 3 --page-size 200
 ```
 
 **Errors:**
@@ -848,7 +849,7 @@ All limits use a **6-segment sliding window** (replenished every 10 seconds) for
 
 ## Pagination
 
-List endpoints support cursor-based pagination:
+List endpoints return their results in pages:
 
 ```json
 {
