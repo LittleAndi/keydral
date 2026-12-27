@@ -1109,7 +1109,8 @@ export KEYCLOAK_URL=http://localhost:8080
 export KEYCLOAK_REALM=keydral
 export KEYCLOAK_CLIENT_ID=keydral-api
 export KEYCLOAK_CLIENT_SECRET=<from-step-2>
-export Database__ConnectionString="Server=localhost;Port=5432;Database=keydral;User Id=keydral;Password=keydral_dev_password;"
+# Stored in your user profile, so that dotnet ef can use it too, also in other terminals
+dotnet user-secrets set "Database:ConnectionString" "Host=localhost;Database=keydral;Username=keydral;Password=keydral_dev_password"
 
 dotnet run
 ```
