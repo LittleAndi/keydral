@@ -62,6 +62,8 @@ jobs:
           Database__ApiUser: keydral_api
         run: |
           docker build -t keydral-api:ci .
+          # The default user, which must be able to write the log files
+          test "$(docker run --rm --entrypoint sh keydral-api:ci -c 'touch logs/test && id -u')" = 1654
           psql -c 'CREATE DATABASE keydral_image'
           psql -d keydral_image -f scripts/create-api-user.sql
           migrate() {
