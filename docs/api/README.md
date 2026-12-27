@@ -348,6 +348,8 @@ keydral secret versions db-password --page-number 3 --page-size 200
 
 Make the value of an earlier version the current value. It is stored as a new version with the next number, so no version is changed and no number is used twice. The description and tags of the secret stay as they are. The request has no body.
 
+The name and the version number refer to the secret that has the name when the request arrives. If the secret was deleted and its name used again after you listed the versions, the number belongs to the new secret.
+
 **Path Parameters:**
 
 - `name` (string): Secret name (URL-encoded)
@@ -503,7 +505,7 @@ Every request has one entry with the user, the action, the resource, the source 
 | Everything else, such as lists, searches and requests that never reach an operation (`401`, `429`, invalid JSON) | From the HTTP method, or `FAILED_ACCESS` for status 400 and above | First part of the path after `/api`, such as `SECRETS` or `AUDIT-LOGS` |
 
 - **Policy changes** have the old and new name, effect, principal, resource pattern, actions and enabled state in `metadata`. Updates also have `changedFields`. For a description, only the fact that it changed is recorded.
-- **Secrets with the same name:** `resourceId` is the name of the secret. If the name of a deleted secret was used again, the entries of both secrets have the same `resourceId`. The `DELETE` entry with the result `SUCCESS` shows where the older secret ends.
+- **Secrets with the same name:** `resourceId` is the name of the secret. If the name of a deleted secret was used again, the entries of both secrets have the same `resourceId`. Use `secretId` to tell them apart, not the order of the entries. It is set for every successful read and change of a secret, and `null` for failed requests and version lists. It also becomes `null` if the row of the secret is removed from the database.
 - **Secret values** and tokens are never recorded.
 - **A second entry** is written only if a request ends in another way than its operation. If the client disconnects after a secret was updated, there is one entry for the update (`SUCCESS`) and one with status `499` (`FAILED`). Both have the same `requestId`. Status `499` means that the client disconnected before it had the whole response. If the `SUCCESS` entry of a read is stored but the database's confirmation is lost, the secret value is not returned, and there is a second entry with status `503`.
 - **Source addresses** of IPv4 clients are stored as plain IPv4 (`192.0.2.1`, not `::ffff:192.0.2.1`).
@@ -539,6 +541,7 @@ Query audit logs with filtering.
       "resourceType": "Secret",
       "resourceId": "db-password",
       "resourceName": "db-password",
+      "secretId": "0f8c2a51-6d3e-4b7a-9c14-7e5d2b9a4f60",
       "result": "SUCCESS",
       "statusCode": 200,
       "sourceIp": "192.168.1.100",
@@ -646,6 +649,7 @@ Retrieve a specific audit log entry.
   "resourceType": "Secret",
   "resourceId": "db-password",
   "resourceName": "db-password",
+  "secretId": "0f8c2a51-6d3e-4b7a-9c14-7e5d2b9a4f60",
   "result": "SUCCESS",
   "statusCode": 200,
   "errorMessage": null,

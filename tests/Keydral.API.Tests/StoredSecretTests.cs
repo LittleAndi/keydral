@@ -547,7 +547,7 @@ public abstract class StoredSecretTests
 
     protected static HttpClient CreateWriter(WebApplicationFactory<Program> factory) => CreateClient(factory, "secret-writer");
 
-    private static HttpClient CreateClient(WebApplicationFactory<Program> factory, string role)
+    protected static HttpClient CreateClient(WebApplicationFactory<Program> factory, string role)
     {
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Add("X-Test-User", Guid.NewGuid().ToString());
@@ -820,6 +820,28 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
             Assert.Equal(1, list.GetProperty("totalCount").GetInt32());
             Assert.Equal((name, "new"), (item.GetProperty("name").GetString(), item.GetProperty("description").GetString()));
         }
+    }
+
+    [PostgreSqlFact]
+    public async Task AuditLogTellsSecretsWithTheSameNameApart()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        using var admin = CreateClient(factory, "secret-admin");
+        var name = await CreateAsync(client, NewValue("old"));
+        var oldId = (await GetSecretAsync(factory, name)).Id;
+        await DatabaseApiFactory.SendAsync(client, "DELETE", $"/api/secrets/{name}");
+        var (_, created) = await DatabaseApiFactory.SendAsync(client, "POST", "/api/secrets", new { name, value = NewValue("new") });
+        var newId = JsonDocument.Parse(created).RootElement.GetProperty("id").GetGuid();
+        await ReadAsync(client, name);
+
+        var (status, body) = await DatabaseApiFactory.SendAsync(admin, "GET", $"/api/audit-logs?resource-id={name}");
+        var entries = JsonDocument.Parse(body).RootElement.GetProperty("items").EnumerateArray()
+            .Select(entry => (entry.GetProperty("action").GetString()!, entry.GetProperty("secretId").GetGuid()));
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(
+            new[] { ("CREATE", oldId), ("DELETE", oldId), ("CREATE", newId), ("READ", newId) }.Order(), entries.Order());
     }
 
     [PostgreSqlFact]

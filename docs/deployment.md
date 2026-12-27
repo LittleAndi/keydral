@@ -893,17 +893,23 @@ A value that must not exist any more, not even encrypted, has to be removed from
      AND v."VersionNumber" < s."CurrentVersion";
    ```
 
-4. Remove the value from the database backups as well.
+4. Look for deleted secrets with the same name. They are not in the version list, and there can be several:
 
-For a deleted secret, delete its row in `"Secrets"` instead. That also deletes all its versions. The audit log is kept. Several deleted secrets, and one that is in use, can have the same name, so find the ID first:
+   ```sql
+   SELECT "Id", "CreatedAt", "DeletedAt" FROM "Secrets"
+   WHERE "Name" = 'db-password' AND "IsDeleted"
+   ORDER BY "DeletedAt";
+   ```
 
-```sql
-SELECT "Id", "CreatedAt", "DeletedAt" FROM "Secrets"
-WHERE "Name" = 'db-password' AND "IsDeleted"
-ORDER BY "DeletedAt";
+   Delete each one that can have the value. That also deletes all its versions. The audit log is kept, but its entries lose the ID of the secret:
 
-DELETE FROM "Secrets" WHERE "Id" = '<id>' AND "IsDeleted";
-```
+   ```sql
+   DELETE FROM "Secrets" WHERE "Id" = '<id>' AND "IsDeleted";
+   ```
+
+5. Remove the value from the database backups as well.
+
+If no secret in use has the name, start with step 4.
 
 ### Upgrading: Paged Version List
 
@@ -918,6 +924,7 @@ The name of a [deleted secret](api/README.md#delete-secret) can now be used agai
 
 - **Apply the database migration before you start the new version** (`ReuseDeletedSecretNames`). The unique index on the name of a secret now covers only secrets that are not deleted. Without the migration, using such a name again still returns `409`.
 - **`"DeletedAt"` is now set** when a secret is deleted. The migration sets it for secrets that are already deleted, to the time of their last change, which was the deletion.
+- **Audit log:** entries now have a `secretId`, which tells secrets with the same name apart.
 - **Check your own SQL:** several rows in `"Secrets"` can now have the same `"Name"`. Add `AND NOT "IsDeleted"` to queries that find a secret by its name.
 - **The migration cannot be undone** after a name has been used again. The attempt fails and changes nothing.
 
