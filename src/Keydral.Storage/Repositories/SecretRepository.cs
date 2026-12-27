@@ -25,7 +25,7 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     /// <summary>
     /// Add a new secret together with its versions and its audit entry, and register its master key if necessary.
     /// </summary>
-    /// <exception cref="SecretNameTakenException">Another secret has the name. Nothing was saved.</exception>
+    /// <exception cref="SecretNameTakenException">Another secret that is not deleted has the name. Nothing was saved.</exception>
     public override async Task<Secret> AddWithAuditAsync(Secret entity, AuditLog auditLog, CancellationToken cancellationToken = default)
     {
         try
@@ -154,24 +154,13 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
             version => version.SecretId == secretId && version.VersionNumber == versionNumber, cancellationToken);
 
     /// <summary>
-    /// Get a secret by name.
+    /// Get the secret with this name. Deleted secrets are ignored: there can be several with the same name.
     /// </summary>
     public async Task<Secret?> GetByNameAsync(string name, CancellationToken cancellationToken = default)
     {
         return await Context.Secrets
             .Where(s => s.Name == name && !s.IsDeleted)
             .FirstOrDefaultAsync(cancellationToken);
-    }
-
-    /// <summary>
-    /// Get all non-deleted secrets.
-    /// </summary>
-    public async Task<IEnumerable<Secret>> GetActiveSecretsAsync(CancellationToken cancellationToken = default)
-    {
-        return await Context.Secrets
-            .Where(s => !s.IsDeleted)
-            .OrderBy(s => s.Name)
-            .ToListAsync(cancellationToken);
     }
 
     /// <summary>
@@ -357,46 +346,12 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     }
 
     /// <summary>
-    /// Get secrets matching a path pattern (with wildcard support).
-    /// Supports patterns like "/team-a/*", "/team-a/db-*", "/admin/**".
-    /// </summary>
-    public async Task<IEnumerable<Secret>> GetSecretsByPathPatternAsync(string pattern, CancellationToken cancellationToken = default)
-    {
-        if (pattern == "*")
-        {
-            return await GetActiveSecretsAsync(cancellationToken);
-        }
-
-        // Simple glob pattern matching
-        var regexPattern = System.Text.RegularExpressions.Regex.Escape(pattern)
-            .Replace(@"\*\*", ".*")
-            .Replace(@"\*", "[^/]*");
-
-        var regex = new System.Text.RegularExpressions.Regex($"^{regexPattern}$");
-
-        var all = await Context.Secrets
-            .Where(s => !s.IsDeleted)
-            .ToListAsync(cancellationToken);
-
-        return all.Where(s => regex.IsMatch(s.Name));
-    }
-
-    /// <summary>
     /// Check if a secret name exists (ignoring soft-deletes).
     /// </summary>
     public async Task<bool> SecretNameExistsAsync(string name, CancellationToken cancellationToken = default)
     {
         return await Context.Secrets
             .AnyAsync(s => s.Name == name && !s.IsDeleted, cancellationToken);
-    }
-
-    /// <summary>
-    /// Check if a soft-deleted secret has this name. Its name stays in use.
-    /// </summary>
-    public async Task<bool> IsNameOfDeletedSecretAsync(string name, CancellationToken cancellationToken = default)
-    {
-        return await Context.Secrets
-            .AnyAsync(s => s.Name == name && s.IsDeleted, cancellationToken);
     }
 
     /// <summary>
@@ -435,33 +390,6 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
         return await Context.SecretVersions
             .AsNoTracking()
             .FirstOrDefaultAsync(v => v.SecretId == secretId && v.VersionNumber == versionNumber, cancellationToken);
-    }
-
-    /// <summary>
-    /// Soft-delete a secret (mark as deleted without removing from DB).
-    /// </summary>
-    public async Task SoftDeleteSecretAsync(Guid secretId, CancellationToken cancellationToken = default)
-    {
-        var secret = await GetByIdAsync(secretId, cancellationToken);
-        if (secret != null)
-        {
-            secret.IsDeleted = true;
-            secret.DeletedAt = DateTime.UtcNow;
-            await UpdateAsync(secret, cancellationToken);
-        }
-    }
-
-    /// <summary>
-    /// Get secrets created or updated within a time range.
-    /// </summary>
-    public async Task<IEnumerable<Secret>> GetSecretsByDateRangeAsync(DateTime from, DateTime to, CancellationToken cancellationToken = default)
-    {
-        return await Context.Secrets
-            .Where(s => !s.IsDeleted &&
-                    ((s.CreatedAt >= from && s.CreatedAt <= to) ||
-                     (s.UpdatedAt >= from && s.UpdatedAt <= to)))
-            .OrderByDescending(s => s.CreatedAt)
-            .ToListAsync(cancellationToken);
     }
 
     private static string BuildContainsPattern(string value) => $"%{EscapeLikeFragment(value.Trim())}%";

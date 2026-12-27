@@ -15,6 +15,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Keydral.API.Tests;
 
@@ -217,30 +218,85 @@ public abstract class StoredSecretTests
         }
     }
 
-    public virtual async Task CreatingNeverChangesAnExistingOrDeletedSecret()
+    public virtual async Task CreatingNeverChangesAnExistingSecret()
     {
         await using var factory = await CreateFactoryAsync();
         using var client = CreateWriter(factory);
         var name = await CreateAsync(client, "plaintext original");
 
-        var (existing, existingBody) = await DatabaseApiFactory.SendAsync(
+        var (status, body) = await DatabaseApiFactory.SendAsync(
             client, "POST", "/api/secrets", new { name, value = "plaintext other" });
+
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains("already exists", body);
         Assert.Equal(("plaintext original", 1), await ReadAsync(client, name));
+    }
 
-        await DatabaseApiFactory.SendAsync(client, "DELETE", $"/api/secrets/{name}");
-        var before = await GetSecretAsync(factory, name);
-        var (postDeleted, postBody) = await DatabaseApiFactory.SendAsync(
-            client, "POST", "/api/secrets", new { name, value = "plaintext other" });
-        var (putDeleted, putBody) = await DatabaseApiFactory.SendAsync(
-            client, "PUT", $"/api/secrets/{name}", new { value = "plaintext other" });
-        var after = await GetSecretAsync(factory, name);
+    public virtual async Task NameOfDeletedSecretCanBeUsedForANewSecret()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var name = await CreateAsync(client, NewValue("old first"));
+        var path = $"/api/secrets/{name}";
+        await DatabaseApiFactory.SendAsync(
+            client, "PUT", path, new { value = NewValue("old second"), description = "old text", tags = "old" });
+        var before = DateTime.UtcNow.AddMilliseconds(-1);
+        await DatabaseApiFactory.SendAsync(client, "DELETE", path);
+        var after = DateTime.UtcNow.AddMilliseconds(1);
+        var old = await GetSecretAsync(factory, name);
+        var oldState = await DescribeAsync(factory, old.Id);
+        var ids = new HashSet<Guid> { old.Id };
 
-        Assert.Equal(
-            (HttpStatusCode.Conflict, HttpStatusCode.Conflict, HttpStatusCode.Conflict), (existing, postDeleted, putDeleted));
-        Assert.Contains("already exists", existingBody);
-        Assert.Contains("belongs to a deleted secret", postBody);
-        Assert.Equal(postBody, putBody);
-        Assert.Equal((before.EncryptedValue, before.UpdatedAt, true), (after.EncryptedValue, after.UpdatedAt, after.IsDeleted));
+        Assert.NotNull(old.DeletedAt);
+        Assert.InRange(old.DeletedAt.Value, before, after);
+
+        foreach (var method in new[] { "POST", "PUT" })
+        {
+            // A user can only make a few changes a minute.
+            using var writer = CreateWriter(factory);
+            var value = NewValue($"new {method}");
+            var (created, body) = await DatabaseApiFactory.SendAsync(
+                writer, method, method == "POST" ? "/api/secrets" : path, new { name, value });
+            var secret = JsonDocument.Parse(body).RootElement;
+            var id = secret.GetProperty("id").GetGuid();
+            var (_, versions) = await DatabaseApiFactory.SendAsync(writer, "GET", $"{path}/versions");
+            var (oldVersion, _) = await DatabaseApiFactory.SendAsync(writer, "POST", $"{path}/restore/2");
+
+            // The new secret has nothing from the deleted ones, and cannot get their values.
+            Assert.Equal(HttpStatusCode.Created, created);
+            Assert.True(ids.Add(id));
+            Assert.Equal(1, secret.GetProperty("version").GetInt32());
+            Assert.Equal(
+                (JsonValueKind.Null, JsonValueKind.Null),
+                (secret.GetProperty("description").ValueKind, secret.GetProperty("tags").ValueKind));
+            Assert.Equal((1, "1"), DescribeNumbers(versions));
+            Assert.Equal(HttpStatusCode.NotFound, oldVersion);
+            Assert.Equal((value, 1), await ReadAsync(writer, name));
+
+            await DatabaseApiFactory.SendAsync(writer, "PUT", path, new { value = NewValue("newer") });
+            var (restored, _) = await DatabaseApiFactory.SendAsync(writer, "POST", $"{path}/restore/1");
+            (_, versions) = await DatabaseApiFactory.SendAsync(writer, "GET", $"{path}/versions");
+
+            Assert.Equal(HttpStatusCode.OK, restored);
+            Assert.Equal((3, "1,2,3"), DescribeNumbers(versions));
+            Assert.Equal((value, 3), await ReadAsync(writer, name));
+            Assert.Equal(oldState, await DescribeAsync(factory, old.Id));
+
+            var (deleted, _) = await DatabaseApiFactory.SendAsync(writer, "DELETE", path);
+            var (read, _) = await DatabaseApiFactory.SendAsync(writer, "GET", path);
+            Assert.Equal((HttpStatusCode.NoContent, HttpStatusCode.NotFound), (deleted, read));
+        }
+
+        await using var context = factory.CreateContext();
+        Assert.Equal(3, await context.Secrets.CountAsync(secret => secret.Name == name && secret.IsDeleted));
+
+        static (int, string) DescribeNumbers(string page)
+        {
+            var list = JsonDocument.Parse(page).RootElement;
+            return (
+                list.GetProperty("totalCount").GetInt32(),
+                string.Join(',', list.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("versionNumber").GetInt32())));
+        }
     }
 
     public virtual async Task EarlierVersionsCanBeListedAndRestored()
@@ -475,6 +531,20 @@ public abstract class StoredSecretTests
         Assert.True((await GetSecretAsync(factory, name)).IsDeleted);
     }
 
+    /// <summary>
+    /// Everything that is stored about one secret: its row, its versions and its audit entries.
+    /// </summary>
+    private static async Task<string> DescribeAsync(DatabaseApiFactory factory, Guid id)
+    {
+        await using var context = factory.CreateContext();
+        var secret = await context.Secrets.AsNoTracking().SingleAsync(secret => secret.Id == id);
+        var versions = await context.SecretVersions.AsNoTracking()
+            .Where(version => version.SecretId == id).OrderBy(version => version.VersionNumber).ToListAsync();
+        var entries = await context.AuditLogs.AsNoTracking()
+            .Where(entry => entry.SecretId == id).OrderBy(entry => entry.Timestamp).ToListAsync();
+        return JsonSerializer.Serialize(new { secret, versions, entries });
+    }
+
     protected static HttpClient CreateWriter(WebApplicationFactory<Program> factory) => CreateClient(factory, "secret-writer");
 
     private static HttpClient CreateClient(WebApplicationFactory<Program> factory, string role)
@@ -630,7 +700,10 @@ public class SqliteStoredSecretTests : StoredSecretTests
     public override Task SecretsCanBeCreatedWithAChosenName() => base.SecretsCanBeCreatedWithAChosenName();
 
     [Fact]
-    public override Task CreatingNeverChangesAnExistingOrDeletedSecret() => base.CreatingNeverChangesAnExistingOrDeletedSecret();
+    public override Task CreatingNeverChangesAnExistingSecret() => base.CreatingNeverChangesAnExistingSecret();
+
+    [Fact]
+    public override Task NameOfDeletedSecretCanBeUsedForANewSecret() => base.NameOfDeletedSecretCanBeUsedForANewSecret();
 
     [Fact]
     public override Task SecretsCanBeCreatedReadUpdatedAndDeleted() => base.SecretsCanBeCreatedReadUpdatedAndDeleted();
@@ -659,6 +732,7 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
 {
     private const string BeforeMasterKeys = "20260315030704_FixSeedTimestamps";
     private const string BeforeVersionHistory = "20261226185522_MasterKeyRegistry";
+    private const string BeforeNameReuse = "20261226212840_SecretVersionEncryption";
 
     protected override Task<DatabaseApiFactory> CreateFactoryAsync() => CreateFactoryAsync([]);
 
@@ -723,7 +797,88 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
     public override Task SecretsCanBeCreatedWithAChosenName() => base.SecretsCanBeCreatedWithAChosenName();
 
     [PostgreSqlFact]
-    public override Task CreatingNeverChangesAnExistingOrDeletedSecret() => base.CreatingNeverChangesAnExistingOrDeletedSecret();
+    public override Task CreatingNeverChangesAnExistingSecret() => base.CreatingNeverChangesAnExistingSecret();
+
+    [PostgreSqlFact]
+    public override Task NameOfDeletedSecretCanBeUsedForANewSecret() => base.NameOfDeletedSecretCanBeUsedForANewSecret();
+
+    [PostgreSqlFact]
+    public async Task ListAndSearchShowOnlyTheNewSecretWithAReusedName()
+    {
+        await using var factory = await CreateFactoryAsync();
+        using var client = CreateWriter(factory);
+        var name = await CreateAsync(client, NewValue("old"));
+        await DatabaseApiFactory.SendAsync(client, "DELETE", $"/api/secrets/{name}");
+        await DatabaseApiFactory.SendAsync(client, "POST", "/api/secrets", new { name, value = NewValue("new"), description = "new" });
+
+        foreach (var path in new[] { "/api/secrets", $"/api/secrets/search?q={name}" })
+        {
+            var (_, body) = await DatabaseApiFactory.SendAsync(client, "GET", path);
+            var list = JsonDocument.Parse(body).RootElement;
+            var item = Assert.Single(list.GetProperty("items").EnumerateArray());
+
+            Assert.Equal(1, list.GetProperty("totalCount").GetInt32());
+            Assert.Equal((name, "new"), (item.GetProperty("name").GetString(), item.GetProperty("description").GetString()));
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task NamesOfSecretsDeletedBeforeTheUpgradeCanBeUsedAgain()
+    {
+        await using var factory = new PostgreSqlApiFactory();
+        await using var context = factory.CreateContext();
+        var migrator = context.GetService<IMigrator>();
+        await migrator.MigrateAsync(BeforeNameReuse);
+        context.Policies.Add(DatabaseApiFactory.NewWriterPolicy());
+        await context.SaveChangesAsync();
+        using var client = CreateWriter(factory);
+        var reused = await CreateAsync(client, NewValue("one"));
+        var unused = await CreateAsync(client, NewValue("two"));
+        var active = await CreateAsync(client, NewValue("three"));
+        await DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{reused}", new { value = NewValue("changed") });
+        foreach (var name in new[] { reused, unused })
+            await DatabaseApiFactory.SendAsync(client, "DELETE", $"/api/secrets/{name}");
+
+        // Earlier versions did not store the time.
+        await context.Secrets.ExecuteUpdateAsync(update => update.SetProperty(secret => secret.DeletedAt, (DateTime?)null));
+        var (beforeUpgrade, _) = await PostAsync(reused);
+        var secrets = await context.Secrets.AsNoTracking().OrderBy(secret => secret.Id).ToListAsync();
+        var versions = await GetVersionsAsync(factory, reused);
+
+        await context.Database.MigrateAsync();
+
+        // Only DeletedAt has changed, and only for the deleted secrets.
+        foreach (var secret in secrets.Where(secret => secret.IsDeleted))
+            secret.DeletedAt = secret.UpdatedAt;
+        Assert.Equal(2, secrets.Count(secret => secret.DeletedAt != null));
+        Assert.Equal(
+            JsonSerializer.Serialize(secrets),
+            JsonSerializer.Serialize(await context.Secrets.AsNoTracking().OrderBy(secret => secret.Id).ToListAsync()));
+
+        var (created, _) = await PostAsync(reused);
+        var (existing, _) = await PostAsync(active);
+        var oldId = secrets.Single(secret => secret.Name == reused).Id;
+        var allVersions = await GetVersionsAsync(factory, reused);
+
+        Assert.Equal(
+            (HttpStatusCode.Conflict, HttpStatusCode.Created, HttpStatusCode.Conflict), (beforeUpgrade, created, existing));
+        Assert.Equal((NewValue("again"), 1), await ReadAsync(client, reused));
+        Assert.Equal((NewValue("three"), 1), await ReadAsync(client, active));
+        Assert.Equal(
+            JsonSerializer.Serialize(versions),
+            JsonSerializer.Serialize(allVersions.Where(version => version.SecretId == oldId)));
+        Assert.Equal(1, Assert.Single(allVersions, version => version.SecretId != oldId).VersionNumber);
+
+        // The migration cannot be undone while two secrets have the same name.
+        var history = await context.Database.GetAppliedMigrationsAsync();
+        var exception = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync(BeforeNameReuse));
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, exception.SqlState);
+        Assert.Equal(history, await context.Database.GetAppliedMigrationsAsync());
+        Assert.Equal((NewValue("again"), 1), await ReadAsync(client, reused));
+
+        Task<(HttpStatusCode Status, string Body)> PostAsync(string name) =>
+            DatabaseApiFactory.SendAsync(client, "POST", "/api/secrets", new { name, value = NewValue("again") });
+    }
 
     [PostgreSqlFact]
     public override Task SecretsCanBeCreatedReadUpdatedAndDeleted() => base.SecretsCanBeCreatedReadUpdatedAndDeleted();
@@ -793,7 +948,7 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
     public async Task OverlappingCreatesWithTheSameNameSaveOneValue()
     {
         string[][] pairs = [["POST", "POST"], ["PUT", "PUT"], ["POST", "PUT"]];
-        foreach (var methods in pairs)
+        foreach (var (methods, isNameReused) in pairs.SelectMany(methods => new[] { (methods, false), (methods, true) }))
         {
             await using var factory = await CreateFactoryAsync(new CommandBarrier("INSERT INTO \"Secrets\"", 2));
             using var client = CreateWriter(factory);
@@ -802,6 +957,8 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
             {
                 // Otherwise one request waits for the other when both register the key.
                 context.EncryptionKeys.Add(new EncryptionKey { Id = MasterKey, KeyId = MasterKey.ToString() });
+                if (isNameReused)
+                    context.Secrets.Add(new Secret { Name = "db-password", EncryptedValue = "AAAA", EncryptionKeyId = MasterKey, IsDeleted = true });
                 await context.SaveChangesAsync();
             }
 

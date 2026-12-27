@@ -30,7 +30,6 @@ public static class SecretEndpoints
     private const string SecretNotFound = "Secret not found";
     private const string EmptyValue = "Secret value cannot be empty";
     private const string NameExists = "A secret with this name already exists. Nothing was saved.";
-    private const string NameOfDeletedSecret = "The name belongs to a deleted secret and cannot be used again. Nothing was saved.";
     private const string UnreadableValue = "The stored value cannot be decrypted";
     private const string VersionNotFound = "The secret has no such version. Nothing was changed.";
 
@@ -326,13 +325,10 @@ public static class SecretEndpoints
             return TypedResults.BadRequest(problem);
         }
 
-        var conflict = await secretRepository.SecretNameExistsAsync(name) ? NameExists
-            : await secretRepository.IsNameOfDeletedSecretAsync(name) ? NameOfDeletedSecret
-            : null;
-        if (conflict != null)
+        if (await secretRepository.SecretNameExistsAsync(name))
         {
-            auditTrail.FailureReason = conflict;
-            return TypedResults.Conflict(conflict);
+            auditTrail.FailureReason = NameExists;
+            return TypedResults.Conflict(NameExists);
         }
 
         // Encrypt the secret
@@ -537,8 +533,10 @@ public static class SecretEndpoints
             }
 
             // Soft delete
+            var deletedAt = DateTime.UtcNow;
             secret.IsDeleted = true;
-            secret.UpdatedAt = DateTime.UtcNow;
+            secret.DeletedAt = deletedAt;
+            secret.UpdatedAt = deletedAt;
 
             await auditTrail.SaveChangeAsync(
                 StatusCodes.Status204NoContent,

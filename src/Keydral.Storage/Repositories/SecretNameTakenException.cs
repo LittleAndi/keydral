@@ -1,7 +1,7 @@
 namespace Keydral.Storage.Repositories;
 
 /// <summary>
-/// A new secret was not saved, because another secret already has its name. That secret can be deleted.
+/// A new secret was not saved, because another secret that is not deleted already has its name.
 /// </summary>
 public sealed class SecretNameTakenException : Exception
 {

@@ -169,7 +169,7 @@ A new secret needs a name that follows these rules. Otherwise the request return
 
 A slash is not allowed, also not as `%2F`. Use another separator to group secrets, for example `team-a.db-password` or `team-a-db-password`.
 
-Names are case-sensitive and cannot be changed. The name of a deleted secret stays in use, so it cannot be given to a new secret. Existing secrets with names that do not follow the rules can still be read, updated and deleted.
+Names are case-sensitive and cannot be changed. The name of a [deleted](#delete-secret) secret can be used again, for a new and separate secret. Existing secrets with names that do not follow the rules can still be read, updated and deleted.
 
 ---
 
@@ -216,7 +216,7 @@ Create a new secret. An existing secret is never changed, even if two requests c
 
 - `400 Bad Request`: The name or the value is not valid. The message says why
 - `403 Forbidden`: User lacks write permission for this name. The answer is the same whether or not the secret exists
-- `409 Conflict`: A secret with this name already exists, or the name belongs to a deleted secret. Nothing was changed
+- `409 Conflict`: A secret with this name already exists. Nothing was changed
 - `503 Service Unavailable`: The secret could not be recorded in the [audit log](#what-is-recorded), so it was not created
 
 ---
@@ -251,7 +251,7 @@ After an update by a user without read permission, the body has only `name`, `va
 
 - `400 Bad Request`: The value is not valid, or the secret does not exist and the name is not valid. The message says why
 - `403 Forbidden`: User lacks write permission. The answer is the same whether or not the secret exists
-- `409 Conflict`: The secret was changed or created by another request at the same time, or the name belongs to a deleted secret. Nothing was changed
+- `409 Conflict`: The secret was changed or created by another request at the same time. Nothing was changed
 - `503 Service Unavailable`: The change could not be recorded in the [audit log](#what-is-recorded), so nothing was changed
 
 ---
@@ -260,7 +260,9 @@ After an update by a user without read permission, the body has only `name`, `va
 
 **DELETE** `/api/secrets/{name}`
 
-Soft-delete a secret (marks as inactive). The name stays in use. The encrypted values of all versions stay in the database, but they can no longer be listed or restored.
+Soft-delete a secret (marks as inactive). The encrypted values of all versions stay in the database, but they can no longer be listed or restored.
+
+The name can be used again. That creates a new secret, which starts at version 1 and has nothing from the deleted one: no description, tags or versions.
 
 **Path Parameters:**
 
@@ -501,6 +503,7 @@ Every request has one entry with the user, the action, the resource, the source 
 | Everything else, such as lists, searches and requests that never reach an operation (`401`, `429`, invalid JSON) | From the HTTP method, or `FAILED_ACCESS` for status 400 and above | First part of the path after `/api`, such as `SECRETS` or `AUDIT-LOGS` |
 
 - **Policy changes** have the old and new name, effect, principal, resource pattern, actions and enabled state in `metadata`. Updates also have `changedFields`. For a description, only the fact that it changed is recorded.
+- **Secrets with the same name:** `resourceId` is the name of the secret. If the name of a deleted secret was used again, the entries of both secrets have the same `resourceId`. The `DELETE` entry with the result `SUCCESS` shows where the older secret ends.
 - **Secret values** and tokens are never recorded.
 - **A second entry** is written only if a request ends in another way than its operation. If the client disconnects after a secret was updated, there is one entry for the update (`SUCCESS`) and one with status `499` (`FAILED`). Both have the same `requestId`. Status `499` means that the client disconnected before it had the whole response. If the `SUCCESS` entry of a read is stored but the database's confirmation is lost, the secret value is not returned, and there is a second entry with status `503`.
 - **Source addresses** of IPv4 clients are stored as plain IPv4 (`192.0.2.1`, not `::ffff:192.0.2.1`).

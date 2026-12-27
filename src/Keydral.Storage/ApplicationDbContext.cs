@@ -73,7 +73,9 @@ public class ApplicationDbContext : DbContext
         {
             entity.HasKey(e => e.Id);
             entity.Property(e => e.Name).IsRequired().HasMaxLength(256);
-            entity.HasIndex(e => e.Name).IsUnique();
+
+            // The name of a deleted secret can be used for a new one.
+            entity.HasIndex(e => e.Name).IsUnique().HasFilter("NOT \"IsDeleted\"");
             entity.Property(e => e.EncryptedValue).IsRequired();
             entity.Property(e => e.IsDeleted).HasDefaultValue(false);
             entity.Property(e => e.UpdatedAt).IsConcurrencyToken();
