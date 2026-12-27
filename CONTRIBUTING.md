@@ -211,8 +211,7 @@ When modifying or adding an `Options` class, update `appsettings.json` (and any 
 "Keycloak": {
   "Url": "http://localhost:8080",
   "Realm": "master",
-  "ClientId": "keydral-api",
-  "ClientSecret": ""
+  "ClientId": "keydral-api"
 }
 ```
 

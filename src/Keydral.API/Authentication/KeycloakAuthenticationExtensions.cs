@@ -31,11 +31,6 @@ public class KeycloakOptions
     public string ClientId { get; set; } = string.Empty;
 
     /// <summary>
-    /// API client secret (for confidential clients).
-    /// </summary>
-    public string ClientSecret { get; set; } = string.Empty;
-
-    /// <summary>
     /// Get the JWT discovery endpoint URL.
     /// </summary>
     public string GetDiscoveryUrl() => $"{Url}/realms/{Realm}/.well-known/openid-configuration";
