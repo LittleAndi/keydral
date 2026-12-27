@@ -47,7 +47,7 @@ Production-grade deployment with high availability and autoscaling.
 
 - Kubernetes cluster (v1.24+)
 - kubectl configured
-- Helm 3+ installed
+- An ingress controller, for access from outside the cluster
 - Container registry (Docker Hub, ECR, ACR, etc.)
 
 #### Step 1: Build & Push Docker Image
@@ -60,127 +60,142 @@ docker build -t myregistry/keydral-api:1.0.0 .
 docker push myregistry/keydral-api:1.0.0
 ```
 
-#### Step 2: Configure Helm Values
+#### Step 2: Write the Manifests
 
-Create `helm/keydral/values-prod.yaml`:
+Create `keydral.yaml`. Step 5 applies it, after the database and the secrets have been created:
 
 ```yaml
-replicaCount: 3
-
-image:
-  repository: myregistry/keydral-api
-  tag: "1.0.0"
-  pullPolicy: IfNotPresent
-
-imagePullSecrets: []
-nameOverride: ""
-fullnameOverride: ""
-
-serviceAccount:
-  create: true
-  annotations: {}
-  name: ""
-
-podAnnotations:
-  prometheus.io/scrape: "true"
-  prometheus.io/port: "5001"
-
-podSecurityContext:
-  runAsNonRoot: true
-  runAsUser: 1000
-  fsGroup: 1000
-
-securityContext:
-  allowPrivilegeEscalation: false
-  capabilities:
-    drop:
-      - ALL
-  readOnlyRootFilesystem: true
-
-service:
-  type: ClusterIP
-  port: 80
-  targetPort: 5001
-
-ingress:
-  enabled: true
-  className: "nginx"
-  annotations:
-    cert-manager.io/cluster-issuer: "letsencrypt-prod"
-  hosts:
-    - host: keydral.example.com
-      paths:
-        - path: /
-          pathType: Prefix
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keydral
+  namespace: keydral
+  labels:
+    app: keydral
+spec:
+  replicas: 3 # remove this line if you use an autoscaler, see "Horizontal Scaling"
+  selector:
+    matchLabels:
+      app: keydral
+  template:
+    metadata:
+      labels:
+        app: keydral
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: keydral
+      containers:
+        - name: keydral
+          image: myregistry/keydral-api:1.0.0 # always the version that migrate last ran with
+          ports:
+            - name: http
+              containerPort: 5001
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: Production
+            - name: ASPNETCORE_HTTP_PORTS # the ingress handles HTTPS
+              value: "5001"
+            - name: Keycloak__Url
+              value: https://keycloak.example.com
+            - name: Keycloak__Realm
+              value: keydral
+            - name: Encryption__MasterKeyFilePath
+              value: /etc/keydral-keys/masterkey
+          envFrom:
+            - secretRef:
+                name: keydral-api # Database__ConnectionString, see step 5
+          livenessProbe:
+            httpGet:
+              path: /alive
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: keys
+              mountPath: /etc/keydral-keys
+              readOnly: true
+            - name: logs
+              mountPath: /app/logs
+      volumes:
+        - name: keys
+          secret:
+            secretName: keydral-keys
+            defaultMode: 0440
+        - name: logs
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keydral
+  namespace: keydral
+spec:
+  selector:
+    app: keydral
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keydral
+  namespace: keydral
+spec:
+  ingressClassName: nginx # the class of your ingress controller
   tls:
     - secretName: keydral-tls
       hosts:
         - keydral.example.com
-
-resources:
-  limits:
-    cpu: 500m
-    memory: 512Mi
-  requests:
-    cpu: 250m
-    memory: 256Mi
-
-autoscaling:
-  enabled: true
-  minReplicas: 3
-  maxReplicas: 10
-  targetCPUUtilizationPercentage: 70
-  targetMemoryUtilizationPercentage: 80
-
-livenessProbe:
-  httpGet:
-    path: /health
-    port: http
-  initialDelaySeconds: 10
-  periodSeconds: 10
-
-readinessProbe:
-  httpGet:
-    path: /health
-    port: http
-  initialDelaySeconds: 5
-  periodSeconds: 5
-
-nodeSelector: {}
-tolerations: []
-affinity:
-  podAntiAffinity:
-    preferredDuringSchedulingIgnoredDuringExecution:
-      - weight: 100
-        podAffinityTerm:
-          labelSelector:
-            matchExpressions:
-              - key: app
-                operator: In
-                values:
-                  - keydral
-          topologyKey: kubernetes.io/hostname
-
-env:
-  ASPNETCORE_ENVIRONMENT: Production
-  Keycloak__Url: https://keycloak.example.com
-  Keycloak__Realm: keydral
-
-secrets:
-  ASPNETCORE_URLS: https://+:443
-  KEYCLOAK_CLIENT_SECRET: {} # Use sealed-secrets or external-secrets
-  Database__ConnectionString: {} # Use sealed-secrets. The user is keydral_api, see step 4
-
-postgresql:
-  enabled: false # Use managed database (e.g., AWS RDS)
+  rules:
+    - host: keydral.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: keydral
+                port:
+                  name: http
 ```
 
-**Client addresses behind the ingress:** the API sees the ingress controller as the sender of every request. List the controller's own addresses as trusted proxies, or all clients share one per-IP rate limit and the audit log shows the ingress as the source address. Add them to `env` in the values file:
+**Client addresses behind the ingress:** the API sees the ingress controller as the sender of every request. List the controller's own addresses as trusted proxies, or all clients share one per-IP rate limit and the audit log shows the ingress as the source address. Add them to `env` in `keydral.yaml`:
 
 ```yaml
-env:
-  ReverseProxy__TrustedProxies__0: "10.244.3.17" # ingress controller address
-  ReverseProxy__TrustedProxies__1: "10.244.5.0/28" # or a network used only by the ingress controller
+            - name: ReverseProxy__TrustedProxies__0
+              value: "10.244.3.17" # ingress controller address
+            - name: ReverseProxy__TrustedProxies__1
+              value: "10.244.5.0/28" # or a network used only by the ingress controller
 ```
 
 List only the ingress controller's addresses, not the whole pod or node network. Any machine in a listed network can choose the client address that the API sees. If pod addresses change, run the controller on a dedicated address range. See [Trusted proxies](api/README.md#trusted-proxies).
@@ -286,18 +301,24 @@ The API doesn't change the database schema outside Development. The same image d
 
    The last line of the log is `The database is up to date`. If `kubectl wait` times out, the migration has failed or is still running. The log says which.
 
-#### Step 5: Deploy with Helm
+#### Step 5: Deploy
 
-```bash
-# Deploy with Helm
-helm install keydral ./helm/keydral \
-  -n keydral \
-  -f helm/keydral/values-prod.yaml
+1. Store the connection string of `keydral_api` in a secret. `api.env` has one line: `Database__ConnectionString=Host=postgres.example.com;Database=keydral_prod;Username=keydral_api;Password=...;SSL Mode=VerifyFull`.
 
-# Verify deployment
-kubectl get pods -n keydral
-kubectl get svc -n keydral
-```
+   ```bash
+   kubectl create secret generic keydral-api -n keydral --from-env-file=api.env
+   rm api.env
+   ```
+
+2. Create the secret `keydral-keys` with the master key: see [Master Key Protection](#master-key-protection). `keydral.yaml` already mounts it.
+3. Create the certificate `keydral-tls`: see [TLS/HTTPS](#tlshttps).
+4. Deploy, and wait until all pods are ready:
+
+   ```bash
+   kubectl apply -f keydral.yaml
+   kubectl rollout status deployment/keydral -n keydral --timeout=5m
+   kubectl get pods,svc,ingress -n keydral
+   ```
 
 ---
 
@@ -342,7 +363,9 @@ services:
       - "5001:5001"
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      ASPNETCORE_URLS: https://+:443;http://+:80
+      ASPNETCORE_URLS: https://+:5001
+      ASPNETCORE_Kestrel__Certificates__Default__Path: /app/certs/keydral.crt
+      ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /app/certs/keydral.key
       Keycloak__Url: https://keycloak.example.com
       Keycloak__Realm: keydral
       Database__ConnectionString: Host=postgres;Database=keydral_prod;Username=keydral_api;Password=${API_DATABASE_PASSWORD}
@@ -355,7 +378,8 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
+      # The image has wget but not curl. The certificate is for the public name, not for localhost
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "--no-check-certificate", "https://localhost:5001/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -397,7 +421,7 @@ volumes:
 
 #### Step 3: Deploy
 
-Copy [create-api-user.sql](../scripts/create-api-user.sql) to `scripts/` next to the Compose file first.
+Copy [create-api-user.sql](../scripts/create-api-user.sql) to `scripts/` next to the Compose file, and create the certificate in `certs/`: see [TLS/HTTPS](#tlshttps).
 
 ```bash
 # Create .env file with secrets
@@ -408,6 +432,7 @@ KEYCLOAK_CLIENT_SECRET=your-keycloak-client-secret
 EOF
 
 # Start services
+mkdir -p logs
 docker-compose -f docker-compose.prod.yml up -d
 
 # Verify
@@ -453,7 +478,10 @@ spec:
 
 ```bash
 # Generate self-signed cert (or use Let's Encrypt)
+mkdir -p certs
 openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+  -subj "/CN=keydral.example.com" \
+  -addext "subjectAltName=DNS:keydral.example.com" \
   -keyout certs/keydral.key \
   -out certs/keydral.crt
 ```
@@ -521,9 +549,7 @@ spec:
               name: ingress-nginx
       ports:
         - protocol: TCP
-          port: 80
-        - protocol: TCP
-          port: 443
+          port: 5001 # the port of the pods, not of the service
 ```
 
 **Database Security:**
@@ -548,7 +574,9 @@ spec:
 
 ```bash
 #!/bin/bash
-# backup.sh - Run via cron daily
+# backup.sh - Run via cron daily. pg_dump reads the password of keydral_user from ~/.pgpass
+# If a step fails, the script stops, so that no older backups are deleted
+set -euo pipefail
 
 PGHOST=postgres.example.com
 PGUSER=keydral_user
@@ -556,18 +584,31 @@ PGDATABASE=keydral_prod
 BACKUP_DIR=/backups/keydral
 DATE=$(date +%Y%m%d_%H%M%S)
 
-mkdir -p $BACKUP_DIR
+BACKUP=$BACKUP_DIR/keydral_$DATE.dump
 
-pg_dump -h $PGHOST -U $PGUSER $PGDATABASE | \
-  gzip > $BACKUP_DIR/keydral_$DATE.sql.gz
+mkdir -p "$BACKUP_DIR"
+
+# Back up, and read the whole file to check it
+pg_dump -h "$PGHOST" -U "$PGUSER" -Fc "$PGDATABASE" > "$BACKUP"
+pg_restore -f /dev/null "$BACKUP"
 
 # Keep only last 30 days
-find $BACKUP_DIR -name "keydral_*.sql.gz" -mtime +30 -delete
+find "$BACKUP_DIR" -name "keydral_*.dump" -mtime +30 -delete
 
 # Upload to S3
-aws s3 cp $BACKUP_DIR/keydral_$DATE.sql.gz \
-  s3://keydral-backups/
+aws s3 cp "$BACKUP" s3://keydral-backups/
 ```
+
+With Docker Compose, the database can't be reached from outside. Run the script in the directory of the Compose file, and replace the two database commands:
+
+```bash
+docker-compose -f docker-compose.prod.yml exec -T postgres \
+  pg_dump -U keydral_user -Fc keydral_prod > "$BACKUP"
+docker-compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -f /dev/null < "$BACKUP"
+```
+
+To restore a backup, see [Recovery Procedures](#recovery-procedures).
 
 **AWS RDS Automated Backups:**
 
@@ -692,7 +733,7 @@ docker-compose -f docker-compose.prod.yml pull api migrate \
 docker-compose -f docker-compose.prod.yml logs migrate
 ```
 
-**Kubernetes:** set the new version in `keydral-migrate.yaml`, in the image and in the name of the Job.
+**Kubernetes:** set the new version in `keydral-migrate.yaml`, in the image and in the name of the Job. Set it in `keydral.yaml` too, or the next `kubectl apply` brings the old version back.
 
 ```bash
 # Continue when all pods are gone: they finish their requests first
@@ -899,16 +940,56 @@ kubectl logs -f deployment/keydral -n keydral
 
 **Database Recovery:**
 
-```bash
-# Restore from backup
-pg_restore -h postgres.example.com \
-  -U keydral_user \
-  -d keydral_prod \
-  backup_2024-01-15.sql.gz
+These commands delete the current database and replace it with the backup. Everything saved after the backup is lost. Secrets can only be read with the master key that was in use when they were stored.
 
-# Verify restoration
-SELECT COUNT(*) FROM Secrets;
+On a new server, create the users and the database first: see [step 4](#step-4-create-the-tables) of the installation. With Docker Compose, `docker-compose -f docker-compose.prod.yml up -d --wait postgres` does that.
+
+Kubernetes:
+
+```bash
+BACKUP=keydral_20260115_020000.dump
+
+# Check the file before anything is deleted
+pg_restore -f /dev/null "$BACKUP"
+
+# Stop the API. Continue when all pods are gone
+kubectl scale deployment/keydral --replicas=0 -n keydral
+kubectl wait --for=delete pod -l app=keydral -n keydral --timeout=2m
+
+# Replace the database
+dropdb -h postgres.example.com -U "<administrator>" --force keydral_prod
+createdb -h postgres.example.com -U "<administrator>" -O keydral_user keydral_prod
+pg_restore -h postgres.example.com -U "<administrator>" -d keydral_prod --exit-on-error "$BACKUP"
+
+# Verify, and start the API
+psql -h postgres.example.com -U keydral_user -d keydral_prod -c 'SELECT COUNT(*) FROM "Secrets"'
+kubectl scale deployment/keydral --replicas=3 -n keydral
 ```
+
+If the backup is from an earlier version of Keydral, run `migrate` before you start the API: delete the Job, and apply `keydral-migrate.yaml` again as in step 4.
+
+Docker Compose, where `up` also runs `migrate`:
+
+```bash
+BACKUP=keydral_20260115_020000.dump
+
+# Check the file before anything is deleted
+docker-compose -f docker-compose.prod.yml exec -T postgres pg_restore -f /dev/null < "$BACKUP"
+
+# Stop the API and replace the database
+docker-compose -f docker-compose.prod.yml stop api
+docker-compose -f docker-compose.prod.yml exec -T postgres dropdb -U keydral_user --force keydral_prod
+docker-compose -f docker-compose.prod.yml exec -T postgres createdb -U keydral_user keydral_prod
+docker-compose -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U keydral_user -d keydral_prod --exit-on-error < "$BACKUP"
+
+# Verify, and start the API
+docker-compose -f docker-compose.prod.yml exec -T postgres \
+  psql -U keydral_user -d keydral_prod -c 'SELECT COUNT(*) FROM "Secrets"'
+docker-compose -f docker-compose.prod.yml up -d
+```
+
+If a command fails, correct the cause before you run the next one.
 
 ---
 
