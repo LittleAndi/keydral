@@ -849,24 +849,33 @@ kubectl create configmap keydral-db-ca -n keydral --from-file=global-bundle.pem 
   && kubectl rollout restart deployment/keydral -n keydral
 ```
 
-**If your manifests are from an earlier version of this guide,** make this change on its own, before you upgrade to a new version:
+### Upgrading: Database Certificate Authorities
 
-1. Add the volume `db-ca` and its mount to `keydral.yaml` and `keydral-migrate.yaml`. Keep the image version that is running now.
-2. Write `migrate.env` and `api.env` again as in [step 4](#step-4-create-the-tables) and [step 5](#step-5-deploy), with the same passwords and with `Root Certificate`.
-3. Create the ConfigMap, replace the secrets, and start the API with the new settings:
+For Kubernetes with manifests from an earlier version of this guide. The client commands in this guide now need `global-bundle.pem`, and `migrate` and the API read it from a ConfigMap. For Azure, see [step 3](#step-3-configure-postgresql) instead: nothing has to be mounted. Make this change on its own, **before** you upgrade to a new version:
+
+1. Get `global-bundle.pem` as in [step 3](#step-3-configure-postgresql) of the installation. Copy it to `/etc/keydral` and add the `export` line to your backup script: see [Backup Strategy](#backup-strategy).
+2. Add the volume `db-ca` and its mount to `keydral.yaml` and `keydral-migrate.yaml`. In `secretRef`, change the names of the secrets to `keydral-api-2` and `keydral-migrate-2`. Keep the image version that is running now.
+3. Write `migrate.env` and `api.env` again as in [step 4](#step-4-create-the-tables) and [step 5](#step-5-deploy), with the same passwords and with `Root Certificate`.
+4. Create the ConfigMap and the new secrets, and start the API with them. You can run this again if a step fails:
 
    ```bash
-   kubectl create configmap keydral-db-ca -n keydral --from-file=global-bundle.pem \
-     && kubectl create secret generic keydral-migrate -n keydral --from-env-file=migrate.env --dry-run=client -o yaml \
-       | kubectl replace -f - \
-     && kubectl create secret generic keydral-api -n keydral --from-env-file=api.env --dry-run=client -o yaml \
-       | kubectl replace -f - \
-     && rm migrate.env api.env \
+   kubectl create configmap keydral-db-ca -n keydral --from-file=global-bundle.pem --dry-run=client -o yaml \
+       | kubectl apply --server-side -f - \
+     && kubectl create secret generic keydral-migrate-2 -n keydral --from-env-file=migrate.env --dry-run=client -o yaml \
+       | kubectl apply --server-side -f - \
+     && kubectl create secret generic keydral-api-2 -n keydral --from-env-file=api.env --dry-run=client -o yaml \
+       | kubectl apply --server-side -f - \
      && kubectl apply -f keydral.yaml \
      && kubectl rollout status deployment/keydral -n keydral --timeout=5m
    ```
 
-4. Store and read a test secret, as in [step 5](#step-5-deploy). The next upgrade runs `migrate` with the new settings.
+5. Store and read a test secret, as in [step 5](#step-5-deploy). If that fails, go back with `kubectl rollout undo deployment/keydral -n keydral`. The old secrets haven't changed.
+6. When it works, delete the files and the old secrets:
+
+   ```bash
+   rm migrate.env api.env
+   kubectl delete secret keydral-api keydral-migrate -n keydral
+   ```
 
 ### Upgrading: Policy Evaluation
 
