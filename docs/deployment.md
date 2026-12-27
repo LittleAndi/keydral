@@ -577,6 +577,7 @@ spec:
 # backup.sh - Run via cron daily. pg_dump reads the password of keydral_user from ~/.pgpass
 # If a step fails, the script stops, so that no older backups are deleted
 set -euo pipefail
+umask 077 # only the user that runs the script can read the backups
 
 PGHOST=postgres.example.com
 PGUSER=keydral_user
