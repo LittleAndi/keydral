@@ -245,6 +245,8 @@ In an update, a `description` or `tags` that is omitted or `null` keeps its stor
 
 **Response:** `200 OK` after an update, or `201 Created` for a new secret. The body is the same as for [Create Secret](#create-secret).
 
+After an update by a user without read permission, the body has only `name`, `value`, `version`, `updatedAt`, and the `description` and `tags` that the request sent.
+
 **Errors:**
 
 - `400 Bad Request`: The value is not valid, or the secret does not exist and the name is not valid. The message says why

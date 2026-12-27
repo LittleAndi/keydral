@@ -397,9 +397,10 @@ public static class SecretEndpoints
     }
 
     /// <summary>
-    /// Update a secret, or create it if it does not exist.
+    /// Update a secret, or create it if it does not exist. The answer to an update describes the stored secret
+    /// only if the user may read it.
     /// </summary>
-    private static async Task<Results<Ok<SecretResponse>, Created<SecretResponse>, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdateSecret(
+    private static async Task<Results<Results<Ok<UpdatedSecretResponse>, Ok<SecretResponse>>, Created<SecretResponse>, BadRequest<string>, Conflict<string>, ForbidHttpResult, UnauthorizedHttpResult>> UpdateSecret(
         string name,
         CreateUpdateSecretRequest request,
         HttpContext context,
@@ -449,6 +450,12 @@ public static class SecretEndpoints
                 return TypedResults.BadRequest(EmptyValue);
             }
 
+            // Checked before saving, so that an error here cannot make a saved update look failed.
+            var canRead = await policyEngine.CanPerformAsync(
+                userContext,
+                $"/secrets/{name}",
+                "secrets:read");
+
             // Encrypt the new value
             var newVersion = secret.CurrentVersion + 1;
             var encryptedSecret = await encryptionService.EncryptAsync(
@@ -464,21 +471,31 @@ public static class SecretEndpoints
                 entry => secretRepository.UpdateWithAuditAsync(secret, entry),
                 secret.Id);
 
-            var response = new SecretResponse
-            {
-                Id = secret.Id,
-                Name = secret.Name,
-                Description = secret.Description,
-                Value = request.Value,
-                Version = secret.CurrentVersion,
-                CreatedAt = secret.CreatedAt,
-                UpdatedAt = secret.UpdatedAt,
-                CreatedBy = secret.CreatedBy,
-                IsDeleted = secret.IsDeleted,
-                Tags = secret.Tags
-            };
-
-            return TypedResults.Ok(response);
+            // The API description shows only the last type for a status, which should be the complete one.
+            Results<Ok<UpdatedSecretResponse>, Ok<SecretResponse>> answerToUpdate = canRead
+                ? TypedResults.Ok(new SecretResponse
+                {
+                    Id = secret.Id,
+                    Name = secret.Name,
+                    Description = secret.Description,
+                    Value = request.Value,
+                    Version = secret.CurrentVersion,
+                    CreatedAt = secret.CreatedAt,
+                    UpdatedAt = secret.UpdatedAt,
+                    CreatedBy = secret.CreatedBy,
+                    IsDeleted = secret.IsDeleted,
+                    Tags = secret.Tags
+                })
+                : TypedResults.Ok(new UpdatedSecretResponse
+                {
+                    Name = secret.Name,
+                    Description = request.Description,
+                    Value = request.Value,
+                    Version = secret.CurrentVersion,
+                    UpdatedAt = secret.UpdatedAt,
+                    Tags = request.Tags
+                });
+            return answerToUpdate;
         }
         catch (DbUpdateConcurrencyException)
         {

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Keydral.API.Models;
 
 /// <summary>
@@ -85,6 +87,45 @@ public class SecretResponse
     /// <summary>
     /// Tags associated with the secret.
     /// </summary>
+    public string? Tags { get; set; }
+}
+
+/// <summary>
+/// Response DTO for an updated secret when the user may write it but not read it. Contains only what the
+/// request itself has sent or set. A description or tags that were not sent are left out.
+/// </summary>
+public class UpdatedSecretResponse
+{
+    /// <summary>
+    /// Secret name.
+    /// </summary>
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Description in the request.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Description { get; set; }
+
+    /// <summary>
+    /// Secret value in the request.
+    /// </summary>
+    public string Value { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Number of the new version, which is now the current one.
+    /// </summary>
+    public int Version { get; set; }
+
+    /// <summary>
+    /// When the new version was stored.
+    /// </summary>
+    public DateTime UpdatedAt { get; set; }
+
+    /// <summary>
+    /// Tags in the request.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Tags { get; set; }
 }
 

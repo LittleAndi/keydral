@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Moq;
+using Keydral.Core.Authentication;
 using Keydral.Encryption;
 using Keydral.Storage.Entities;
 using Microsoft.Extensions.DependencyInjection;
@@ -211,6 +212,119 @@ public class PolicyEnforcementTests
         Assert.Equal(HttpStatusCode.Forbidden, await SendAsync(client, "GET", "/api/secrets/api-key"));
         Assert.Equal((1, "db-password"), await GetPageAsync(client, "/api/secrets", null));
         Assert.Equal(principal == "*" ? (1, "db-password") : (0, ""), await GetPageAsync(otherClient, "/api/secrets", null));
+    }
+
+    /// <summary>
+    /// Without read permission, the answer to an update has only what the request sent and what it changed.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, "name,updatedAt,value,version")]
+    [InlineData("sent description", null, "description,name,updatedAt,value,version")]
+    [InlineData(null, "sent-tag", "name,tags,updatedAt,value,version")]
+    [InlineData("", "", "description,name,tags,updatedAt,value,version")]
+    public async Task Update_WithWriteButNotRead_AnswersWithTheRequestOnly(
+        string? description, string? tags, string expectedFields)
+    {
+        using var factory = await CreateFactoryAsync(NewPolicy("*", "Allow", "secrets:write"));
+        using var client = CreateClient(factory);
+        var secret = await DescribeStoredSecretAsync(factory);
+
+        var (status, body) = await UpdateAsync(client, description, tags);
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.DoesNotContain("stored", body);
+        Assert.DoesNotContain("2020-02-03", body);
+        Assert.DoesNotContain(secret.Id.ToString(), body);
+        var answer = JsonDocument.Parse(body).RootElement;
+        Assert.Equal(expectedFields, string.Join(',', answer.EnumerateObject().Select(field => field.Name).Order()));
+        Assert.Equal(
+            ("db-password", NewValue, 2, secret.UpdatedAt),
+            (answer.GetProperty("name").GetString(), answer.GetProperty("value").GetString(),
+                answer.GetProperty("version").GetInt32(), answer.GetProperty("updatedAt").GetDateTime()));
+        if (description != null)
+            Assert.Equal(description, answer.GetProperty("description").GetString());
+        if (tags != null)
+            Assert.Equal(tags, answer.GetProperty("tags").GetString());
+
+        Assert.Equal(
+            (description ?? "stored description", tags ?? "stored-tag", "stored-creator"),
+            (secret.Description, secret.Tags, secret.CreatedBy));
+        AssertOnlySuccessIsRecorded(factory, secret);
+        Assert.Equal(HttpStatusCode.Forbidden, await SendAsync(client, "GET", "/api/secrets/db-password"));
+    }
+
+    [Fact]
+    public async Task Update_WithWriteAndRead_AnswersWithTheWholeSecret()
+    {
+        using var factory = await CreateFactoryAsync(NewPolicy("*", "Allow", "secrets:read,secrets:write"));
+        using var client = CreateClient(factory);
+        var secret = await DescribeStoredSecretAsync(factory);
+
+        var (status, body) = await UpdateAsync(client, description: null, tags: null);
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal(
+            JsonSerializer.Serialize(new
+            {
+                id = secret.Id,
+                name = "db-password",
+                description = "stored description",
+                value = NewValue,
+                version = 2,
+                createdAt = secret.CreatedAt,
+                updatedAt = secret.UpdatedAt,
+                createdBy = "stored-creator",
+                isDeleted = false,
+                tags = "stored-tag"
+            }),
+            body);
+        AssertOnlySuccessIsRecorded(factory, secret);
+    }
+
+    [Fact]
+    public async Task Update_WhenReadPermissionCannotBeChecked_SavesNothing()
+    {
+        using var factory = new KeydralApiFactory();
+        using var client = CreateClient(factory);
+        factory.MockSecretRepository
+            .Setup(repository => repository.GetByNameAsync("db-password", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new Secret { Name = "db-password", CurrentVersion = 1 });
+        factory.MockPolicyEngine
+            .Setup(engine => engine.CanPerformAsync(
+                It.IsAny<UserContext>(), "/secrets/db-password", "secrets:read", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException());
+
+        Assert.Equal(HttpStatusCode.BadRequest, await SendAsync(client, "PUT", "/api/secrets/db-password"));
+        factory.MockSecretRepository.Verify(
+            repository => repository.UpdateWithAuditAsync(It.IsAny<Secret>(), It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private static async Task<Secret> DescribeStoredSecretAsync(KeydralApiFactory factory)
+    {
+        var secret = (await factory.MockSecretRepository.Object.GetByNameAsync("db-password"))!;
+        secret.Description = "stored description";
+        secret.Tags = "stored-tag";
+        secret.CreatedBy = "stored-creator";
+        secret.CreatedAt = new DateTime(2020, 2, 3, 0, 0, 0, DateTimeKind.Utc);
+        return secret;
+    }
+
+    private static async Task<(HttpStatusCode Status, string Body)> UpdateAsync(HttpClient client, string? description, string? tags)
+    {
+        using var response = await client.PutAsJsonAsync("/api/secrets/db-password", new { value = NewValue, description, tags });
+        return (response.StatusCode, await response.Content.ReadAsStringAsync());
+    }
+
+    private static void AssertOnlySuccessIsRecorded(KeydralApiFactory factory, Secret secret)
+    {
+        factory.MockSecretRepository.Verify(
+            repository => repository.UpdateWithAuditAsync(
+                secret,
+                It.Is<AuditLog>(entry => entry.Action == "UPDATE" && entry.Result == "SUCCESS" && entry.StatusCode == 200),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        factory.MockAuditLogRepository.Verify(
+            repository => repository.AddAsync(It.IsAny<AuditLog>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     private static async Task<(int TotalCount, string Names)> GetPageAsync(HttpClient client, string path, string? section)
