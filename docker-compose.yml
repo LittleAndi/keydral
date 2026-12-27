@@ -60,7 +60,6 @@ services:
   #     Keycloak__Url: http://keycloak:8080
   #     Keycloak__Realm: keydral
   #     Keycloak__ClientId: keydral-api
-  #     Keycloak__ClientSecret: ${KEYCLOAK_CLIENT_SECRET}
   #   ports:
   #     - "5000:5000"
   #   depends_on:

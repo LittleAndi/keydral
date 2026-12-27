@@ -393,13 +393,13 @@ The following rules apply to **all agents** working on any part of Keydral. Thes
 
 ```jsonc
 // ✅ Correct
-"Keycloak": {
-  "ClientSecret": ""
+"Database": {
+  "ConnectionString": ""
 }
 
 // ❌ Wrong
-"Keycloak": {
-  "ClientSecret": "abc123realpassword"
+"Database": {
+  "ConnectionString": "Host=db.example.com;Database=keydral;Username=keydral;Password=abc123realpassword"
 }
 ```
 

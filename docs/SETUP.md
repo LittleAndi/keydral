@@ -366,19 +366,16 @@ Keycloak runs at `http://localhost:8080`. Initial setup:
    - **Web Origins**: `http://localhost:5001`
 2. Click **Save**
 
-### Get Client Credentials
+### Configure the API
 
-1. Navigate to **Credentials** tab
-2. Copy **Client Secret**
-3. Update `appsettings.Development.json`:
+Update `appsettings.Development.json`. The API only validates tokens, so it doesn't need the client's secret:
 
 ```json
 {
   "Keycloak": {
     "Url": "http://localhost:8080",
     "Realm": "master",
-    "ClientId": "keydral-api",
-    "ClientSecret": "YOUR_CLIENT_SECRET_HERE"
+    "ClientId": "keydral-api"
   }
 }
 ```
@@ -726,8 +723,7 @@ Located at `src/Keydral.API/appsettings.Development.json`:
   "Keycloak": {
     "Url": "http://localhost:8080",
     "Realm": "master",
-    "ClientId": "keydral-api",
-    "ClientSecret": "YOUR_SECRET"
+    "ClientId": "keydral-api"
   },
   "Database": {
     "ConnectionString": "Host=localhost;Database=keydral;Username=<user>;Password=<password>"
@@ -824,7 +820,7 @@ podman-compose -f .devcontainer/podman-compose.devcontainer.yml down -v
 ### Issue: JWT Token validation fails
 
 ```bash
-# Verify Client ID and Secret in appsettings.Development.json
+# Verify Client ID in appsettings.Development.json
 # Verify Keycloak Authority URL is correct
 # Check that token is from same realm (master)
 
