@@ -71,7 +71,7 @@ public static class SecretEndpoints
 
         group.MapGet("/{name}/versions", GetSecretVersions)
             .WithName("GetSecretVersions")
-            .WithDescription("Get version history for a secret")
+            .WithDescription("Get a page of the version history of a secret (without values)")
             .WithMetadata(new EndpointRateLimitPolicy(RateLimitingExtensions.GetSecretsPolicy));
 
         group.MapPost("/{name}/restore/{version}", RestoreSecretVersion)
@@ -561,15 +561,17 @@ public static class SecretEndpoints
     }
 
     /// <summary>
-    /// Get version history for a secret.
+    /// Get a page of the version history of a secret, oldest version first.
     /// </summary>
-    private static async Task<Results<Ok<List<SecretVersionResponse>>, ForbidHttpResult, UnauthorizedHttpResult>> GetSecretVersions(
+    private static async Task<Results<Ok<PaginatedResponse<SecretVersionResponse>>, ForbidHttpResult, UnauthorizedHttpResult>> GetSecretVersions(
         string name,
         HttpContext context,
         ISecretRepository secretRepository,
         IRbacPolicyEngine policyEngine,
         AuditTrail auditTrail,
-        ILogger<Program> logger)
+        ILogger<Program> logger,
+        [FromQuery] int pageNumber = 1,
+        [FromQuery] int pageSize = 50)
     {
         auditTrail.Begin("LIST_VERSIONS", ResourceType, name);
 
@@ -590,22 +592,27 @@ public static class SecretEndpoints
                 return TypedResults.Forbid();
             }
 
+            var (safePageNumber, safePageSize) = SearchFilterService.NormalizePaging(pageNumber, pageSize);
             var secret = await FindSecretAsync(secretRepository, name);
-            if (secret == null)
-                return TypedResults.Ok(new List<SecretVersionResponse>());
+            var (versions, totalCount) = secret == null
+                ? ([], 0)
+                : await secretRepository.GetSecretVersionsAsync(secret.Id, safePageNumber, safePageSize);
 
-            var versions = await secretRepository.GetSecretVersionsAsync(secret.Id);
-            var response = versions
-                .Select(v => new SecretVersionResponse
-                {
-                    VersionNumber = v.VersionNumber,
-                    ChangeDescription = v.ChangeDescription,
-                    CreatedAt = v.CreatedAt,
-                    CreatedBy = v.CreatedBy
-                })
-                .ToList();
-
-            return TypedResults.Ok(response);
+            return TypedResults.Ok(new PaginatedResponse<SecretVersionResponse>
+            {
+                Items = versions
+                    .Select(v => new SecretVersionResponse
+                    {
+                        VersionNumber = v.VersionNumber,
+                        ChangeDescription = v.ChangeDescription,
+                        CreatedAt = v.CreatedAt,
+                        CreatedBy = v.CreatedBy
+                    })
+                    .ToList(),
+                PageNumber = safePageNumber,
+                PageSize = safePageSize,
+                TotalCount = totalCount
+            });
         }
         catch (Exception ex)
         {

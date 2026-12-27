@@ -65,8 +65,8 @@ public class PolicyEnforcementTests
             .Setup(repository => repository.GetByNameAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((string name, CancellationToken _) => secrets.SingleOrDefault(secret => secret.Name == name));
         factory.MockSecretRepository
-            .Setup(repository => repository.GetSecretVersionsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync([new SecretVersion { VersionNumber = 1 }]);
+            .Setup(repository => repository.GetSecretVersionsAsync(secretId, 1, 50, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(([new SecretVersion { VersionNumber = 1 }], 1));
         factory.MockSecretRepository
             .Setup(repository => repository.GetSecretVersionAsync(secretId, 1, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new SecretVersion
@@ -177,7 +177,7 @@ public class PolicyEnforcementTests
         using var allowedClient = CreateClient(allowed);
         using var deniedClient = CreateClient(denied);
 
-        Assert.Equal(1, (await allowedClient.GetFromJsonAsync<JsonElement>("/api/secrets/db-password/versions")).GetArrayLength());
+        Assert.Equal(1, (await allowedClient.GetFromJsonAsync<JsonElement>("/api/secrets/db-password/versions")).GetProperty("items").GetArrayLength());
         Assert.Equal(HttpStatusCode.Forbidden, await SendAsync(deniedClient, "GET", "/api/secrets/db-password/versions"));
     }
 
