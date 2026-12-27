@@ -359,6 +359,7 @@ version: "3.9"
 services:
   api:
     image: myregistry/keydral-api:1.0.0
+    user: "1654:1654" # the user "app" in the image. It must be able to read keys/ and the certificate
     ports:
       - "5001:5001"
     environment:
@@ -369,9 +370,10 @@ services:
       Keycloak__Url: https://keycloak.example.com
       Keycloak__Realm: keydral
       Database__ConnectionString: Host=postgres;Database=keydral_prod;Username=keydral_api;Password=${API_DATABASE_PASSWORD}
-      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
+      Encryption__MasterKeyFilePath: /etc/keydral-keys/masterkey
     volumes:
       - ./certs:/app/certs:ro
+      - ./keys:/etc/keydral-keys:ro
       - ./logs:/app/logs
     depends_on:
       migrate:
@@ -421,18 +423,20 @@ volumes:
 
 #### Step 3: Deploy
 
-Copy [create-api-user.sql](../scripts/create-api-user.sql) to `scripts/` next to the Compose file, and create the certificate in `certs/`: see [TLS/HTTPS](#tlshttps).
+Copy [create-api-user.sql](../scripts/create-api-user.sql) to `scripts/` next to the Compose file, create the certificate in `certs/` (see [TLS/HTTPS](#tlshttps)), and create the master key in `keys/` (see [Master Key Protection](#master-key-protection)).
 
 ```bash
-# Create .env file with secrets
-cat > .env << EOF
+# Create .env file with secrets. Only you can read it
+(umask 077; cat > .env) << EOF
 DATABASE_PASSWORD=$(openssl rand -hex 32)
 API_DATABASE_PASSWORD=$(openssl rand -hex 32)
-KEYCLOAK_CLIENT_SECRET=your-keycloak-client-secret
 EOF
 
-# Start services
+# The API writes its log files here
 mkdir -p logs
+sudo chown -R 1654:1654 logs
+
+# Start services
 docker-compose -f docker-compose.prod.yml up -d
 
 # Verify
@@ -441,6 +445,8 @@ docker-compose -f docker-compose.prod.yml logs migrate
 ```
 
 The last line from `migrate` is `The database is up to date`. If it fails, `up` reports that the service didn't complete successfully, and the API doesn't start.
+
+The health check doesn't test the master key. Create the [first user and policy](SETUP.md#first-user-roles-and-policies), and then store and read a test secret. If that returns `500`, look for `master key` in `docker-compose -f docker-compose.prod.yml logs api`.
 
 ---
 
@@ -484,47 +490,48 @@ openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
   -addext "subjectAltName=DNS:keydral.example.com" \
   -keyout certs/keydral.key \
   -out certs/keydral.crt
+
+# Only the API's user can read the private key
+sudo chown 1654:1654 certs/keydral.key
+sudo chmod 600 certs/keydral.key
 ```
 
 ### Master Key Protection
 
-**Kubernetes Secrets:**
+Without the master key, the secrets in the database can't be read, and nothing can recover them. Back up the key when you create it, before you store the first secret. Keep that copy **separate from the database backups**, for example in a password manager: anyone who has both can read all secrets. See also [Master Key](SETUP.md#master-key).
+
+If you already have a master key, use it instead of creating a new one.
+
+**Kubernetes:**
 
 ```bash
-# Create secret
+# Create the key. Only you can read the file
+(umask 077; set -o noclobber; openssl rand -base64 32 > masterkey.txt)
+
+# Create the secret that keydral.yaml mounts
 kubectl create secret generic keydral-keys \
   -n keydral \
   --from-file=masterkey=./masterkey.txt
-
-# Mount in pod
-volumeMounts:
-  - name: keys
-    mountPath: /etc/keydral-keys
-    readOnly: true
 ```
 
-**AWS Secrets Manager:**
+Back up `masterkey.txt`, and then delete it.
 
-```csharp
-// In Program.cs
-var builder = WebApplication.CreateBuilder(args);
+**Docker Compose:**
 
-builder.Configuration.AddSecretsManager(
-  region: "us-east-1",
-  secretsManager: new SecretsManagerService()
-);
+The API runs as user 1654, the user `app` in the .NET images. Only that user can read the key file. If your Compose file is from an earlier version of this guide, also change the owner of `certs/keydral.key` (see [TLS/HTTPS](#tlshttps)) and of `logs` (see [step 3](#step-3-deploy)) before you start the API with the new file.
+
+Run this in the directory of the Compose file:
+
+```bash
+# Create the key. An existing key is never overwritten
+sudo install -d -m 700 -o 1654 -g 1654 keys
+sudo sh -c 'umask 077; set -C; openssl rand -base64 32 > keys/masterkey && chown 1654:1654 keys/masterkey'
+
+# Show the key, to back it up
+sudo cat keys/masterkey
 ```
 
-**Azure Key Vault:**
-
-```csharp
-var client = new SecretClient(
-  vaultUri: new Uri(keyVaultUrl),
-  credential: new DefaultAzureCredential()
-);
-
-var secret = await client.GetSecretAsync("keydral-masterkey");
-```
+To use an existing key instead, for example on a new server, replace the second command with `sudo install -m 600 -o 1654 -g 1654 <key file> keys/masterkey`.
 
 ### Network Security
 
@@ -546,7 +553,7 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
-              name: ingress-nginx
+              kubernetes.io/metadata.name: ingress-nginx # the namespace of your ingress controller
       ports:
         - protocol: TCP
           port: 5001 # the port of the pods, not of the service
@@ -611,49 +618,28 @@ docker-compose -f docker-compose.prod.yml exec -T postgres \
   pg_restore -f /dev/null < "$BACKUP"
 ```
 
+The `umask` in the script applies only to new folders and files. If the backup folder already existed, restrict it and the files in it to their owner once:
+
+```bash
+chmod 700 /backups/keydral
+find /backups/keydral -type f -exec chmod 600 {} +
+```
+
+Do the same with backups in other places, such as those from earlier upgrades.
+
+The database backup doesn't contain the master key. [Back up the key](#master-key-protection) separately, not in the same place.
+
 To restore a backup, see [Recovery Procedures](#recovery-procedures).
 
 **AWS RDS Automated Backups:**
 
 ```bash
-aws rds create-db-instance \
+# Changes the existing server
+aws rds modify-db-instance \
   --db-instance-identifier keydral-prod \
   --backup-retention-period 30 \
-  --enable-cloudwatch-logs-exports postgresql
-```
-
-### Monitoring & Alerts
-
-**Prometheus Metrics:**
-
-```bash
-# Enable metrics exposure
-# In appsettings.json:
-{
-  "Logging": {
-    "Metrics": {
-      "Enabled": true,
-      "Port": 9090
-    }
-  }
-}
-```
-
-**Kubernetes Pod Monitor:**
-
-```yaml
-apiVersion: monitoring.coreos.com/v1
-kind: PodMonitor
-metadata:
-  name: keydral
-  namespace: keydral
-spec:
-  selector:
-    matchLabels:
-      app: keydral
-  podMetricsEndpoints:
-    - port: metrics
-      interval: 30s
+  --cloudwatch-logs-export-configuration '{"EnableLogTypes":["postgresql"]}' \
+  --apply-immediately
 ```
 
 ---
@@ -680,18 +666,16 @@ kubectl get hpa keydral -n keydral -w
 PostgreSQL performance optimization:
 
 ```sql
--- Monitor slow queries
+-- Monitor slow queries, as an administrator. The server must have pg_stat_statements in shared_preload_libraries
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 
-SELECT query, calls, mean_time
+SELECT query, calls, mean_exec_time
 FROM pg_stat_statements
-ORDER BY mean_time DESC
+ORDER BY mean_exec_time DESC
 LIMIT 10;
-
--- Create indexes for common queries
-CREATE INDEX idx_secrets_name ON Secrets(Name);
-CREATE INDEX idx_audit_logs_timestamp ON AuditLogs(Timestamp DESC);
 ```
+
+For indexes, see [Query Optimization](#query-optimization).
 
 ---
 
@@ -950,7 +934,7 @@ kubectl logs -f deployment/keydral -n keydral
 
 **Database Recovery:**
 
-These commands delete the current database and replace it with the backup. Everything saved after the backup is lost. Secrets can only be read with the master key that was in use when they were stored.
+These commands delete the current database and replace it with the backup. Everything saved after the backup is lost. Secrets can only be read with the master key that was in use when they were stored, so put [that key](#master-key-protection) in place too.
 
 On a new server, create the users and the database first: see [step 4](#step-4-create-the-tables) of the installation. With Docker Compose, `docker-compose -f docker-compose.prod.yml up -d --wait postgres` does that.
 
@@ -1019,13 +1003,14 @@ if (!_cache.TryGetValue(cacheKey, out var secrets)) {
 
 ### Query Optimization
 
+`migrate` creates indexes on the names and creation times of secrets, and on the user and time of audit entries. Table and column names need quotes. Run these statements as `keydral_user`:
+
 ```sql
--- Add indexes for common queries
-CREATE INDEX idx_secrets_created_at ON Secrets(CreatedAt DESC);
-CREATE INDEX idx_audit_logs_actor ON AuditLogs(Actor, Timestamp DESC);
+-- For a large audit log that is often searched by user, sorted by time. Entries can't be saved while it is created
+CREATE INDEX idx_audit_logs_actor_timestamp ON "AuditLogs" ("Actor", "Timestamp" DESC);
 
 -- Monitor query plans
-EXPLAIN ANALYZE SELECT * FROM Secrets WHERE CreatedAt > '2024-01-01';
+EXPLAIN ANALYZE SELECT * FROM "Secrets" WHERE "CreatedAt" > '2026-01-01';
 ```
 
 ---
@@ -1034,19 +1019,20 @@ EXPLAIN ANALYZE SELECT * FROM Secrets WHERE CreatedAt > '2024-01-01';
 
 ### Audit Log Retention
 
-```sql
--- Retain audit logs for compliance (typically 1-7 years)
--- Configure automated archival to cold storage
+Retain audit logs for compliance (typically 1-7 years). This copies the entries that are older than a year to cold storage. It doesn't delete them from `"AuditLogs"`:
 
--- Archive old logs
-CREATE TABLE AuditLogs_Archive AS
-SELECT * FROM AuditLogs
-WHERE Timestamp < CURRENT_DATE - INTERVAL '1 year';
-
--- Compress and store
-pg_dump keydral_prod | gzip > archive_2023.sql.gz
-aws s3 cp archive_2023.sql.gz s3://audit-archives/
+```bash
+# Copy the old entries to a table of their own, export it, and remove it. Each step needs the one before it
+ARCHIVE=audit_$(date +%Y%m%d).sql.gz
+set -o pipefail # so that a failed export stops the steps after it
+psql -h postgres.example.com -U keydral_user -d keydral_prod -v ON_ERROR_STOP=1 \
+    -c "CREATE TABLE \"AuditLogs_Archive\" AS SELECT * FROM \"AuditLogs\" WHERE \"Timestamp\" < CURRENT_DATE - INTERVAL '1 year'" \
+  && (umask 077; pg_dump -h postgres.example.com -U keydral_user -t '"AuditLogs_Archive"' keydral_prod | gzip > "$ARCHIVE") \
+  && aws s3 cp "$ARCHIVE" s3://audit-archives/ \
+  && psql -h postgres.example.com -U keydral_user -d keydral_prod -c 'DROP TABLE "AuditLogs_Archive"'
 ```
+
+If a step after the first one fails, the table `"AuditLogs_Archive"` remains. Delete it with the last command before you try again.
 
 ### Compliance Requirements
 
@@ -1069,8 +1055,8 @@ aws s3 cp archive_2023.sql.gz s3://audit-archives/
 kubectl get all -n keydral
 
 # Docker Compose
-docker-compose ps
-docker-compose logs api
+docker-compose -f docker-compose.prod.yml ps
+docker-compose -f docker-compose.prod.yml logs api
 
 # Health endpoints
 curl https://keydral.example.com/health
@@ -1092,276 +1078,3 @@ curl https://keydral.example.com/health
 - [Setup Guide](./SETUP.md)
 - [API Documentation](./api/)
 - [Architecture Decisions](./decisions/)
-
-1. Navigate to **http://localhost:8080/admin**
-2. Login: `admin` / `admin`
-3. Create realm: `keydral`
-4. Create client: `keydral-api`
-   - Access Type: confidential
-   - Valid Redirect URIs: `http://localhost:5000/*`, `http://localhost/*`
-   - Save and note the **Client Secret**
-
-### Step 3: Run API (Local)
-
-```bash
-cd src/Keydral.API
-export KEYCLOAK_URL=http://localhost:8080
-export KEYCLOAK_REALM=keydral
-export KEYCLOAK_CLIENT_ID=keydral-api
-export KEYCLOAK_CLIENT_SECRET=<from-step-2>
-# Stored in your user profile, so that dotnet ef can use it too, also in other terminals
-dotnet user-secrets set "Database:ConnectionString" "Host=localhost;Database=keydral;Username=keydral;Password=keydral_dev_password"
-
-dotnet run
-```
-
-Expected output:
-
-```
-info: Keydral.API.Program[0]
-      Listening on https://localhost:7170 and http://localhost:5000
-```
-
-### Step 4: Test API
-
-Open **http://localhost:5000/swagger** → Swagger UI appears
-
-Test health endpoint:
-
-```bash
-curl http://localhost:5000/health
-# Expected: {"status":"healthy"}
-```
-
----
-
-## Configuration
-
-### Environment Variables
-
-#### Database
-
-```
-Database__ConnectionString=Server=<host>;Port=5432;Database=keydral;User Id=keydral;Password=<pwd>;
-DATABASE_PROVIDER=postgres      # or sqlite for dev
-```
-
-#### Keycloak (OIDC)
-
-```
-Keycloak__Url=https://keycloak-host        # the address in the tokens' issuer, without a slash at the end
-Keycloak__Realm=keydral
-Keycloak__ClientId=keydral-api             # the audience that access tokens must have
-```
-
-#### Encryption
-
-```
-ENCRYPTION_MASTER_KEY_FILE=/var/run/secrets/master-key.txt  # File path
-ENCRYPTION_ALGORITHM=AES-256                                # or AES-128
-```
-
-#### API
-
-```
-ASPNETCORE_ENVIRONMENT=Development     # or Production
-ASPNETCORE_URLS=http://0.0.0.0:5000
-LOG_LEVEL=Information                  # Debug, Information, Warning, Error
-```
-
-### Docker Compose Overrides
-
-Create `.env` file in repo root:
-
-```bash
-POSTGRES_PASSWORD=your_secure_password
-KEYCLOAK_ADMIN_PASSWORD=your_admin_password
-```
-
----
-
-## Development Workflow
-
-### Terminal 1: Infrastructure
-
-```bash
-docker-compose up
-# Keep running; Ctrl+C to stop all services
-```
-
-### Terminal 2: API Development
-
-```bash
-cd src/Keydral.API
-dotnet run --launch-profile https
-# Auto-reloads on code changes
-```
-
-### Terminal 3: CLI Testing
-
-```bash
-cd src/Keydral.CLI
-dotnet run -- secret set my-secret 'my-value'
-```
-
----
-
-## Database Migrations (Phase 1B)
-
-When Entity Framework models are ready:
-
-```bash
-cd src/Keydral.API
-
-# Create new migration
-dotnet ef migrations add InitialSchema -p ../Keydral.Storage
-
-# Apply migrations (auto on first run; manual if needed)
-dotnet ef database update
-```
-
-Verify schema created:
-
-```bash
-psql -h localhost -U keydral -d keydral
-
-# Inside psql:
-\dt              # List all tables
-\d secrets       # Describe secrets table schema
-\q              # Quit
-```
-
----
-
-## Testing
-
-### Unit Tests
-
-```bash
-dotnet test
-```
-
-### Integration Tests (with containers)
-
-```bash
-# Ensure docker-compose is running
-dotnet test --configuration Release
-```
-
-### Manual API Testing
-
-**Login & get token** (once CLI is ready):
-
-```bash
-keydral login
-# The login is stored in the CLI configuration, see "Where the CLI Stores Your Login" in docs/SETUP.md
-```
-
-**Create secret**:
-
-```bash
-curl -X POST http://localhost:5000/api/secrets \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"db-password","value":"super-secret"}'
-```
-
-**Retrieve secret**:
-
-```bash
-curl http://localhost:5000/api/secrets/db-password \
-  -H "Authorization: Bearer $TOKEN"
-```
-
----
-
-## Troubleshooting
-
-### "Connection refused" on port 5432
-
-```bash
-# Check if PostgreSQL container is running
-docker-compose ps
-
-# If not, restart
-docker-compose up postgres
-```
-
-### "Invalid token" from Keycloak
-
-1. Verify Keycloak client secret matches in code
-2. Check realm name is correct: `keydral`
-3. Keycloak health: http://localhost:8080/health/ready
-
-### Migrations fail
-
-```bash
-# Reset database (⚠️ loses data)
-docker-compose down -v
-docker-compose up postgres
-
-# Re-run migrations
-dotnet ef database update
-```
-
-### Port already in use
-
-```bash
-# Find process using port 5000
-lsof -ni :5000   # macOS/Linux
-netstat -ano | findstr :5000  # Windows
-
-# Change docker-compose port
-# Edit docker-compose.yml: ports: ["5001:5000"]
-```
-
----
-
-## Production Deployment (Phase 2)
-
-For Kubernetes deployment:
-
-1. Build Docker image:
-
-   ```bash
-   docker build -t keydral-api:latest .
-   ```
-
-2. Deploy to K8s:
-
-   ```bash
-   kubectl apply -f k8s/
-   ```
-
-3. Secrets management (instead of env files):
-   ```bash
-   kubectl create secret generic keydral-secrets \
-     --from-literal=Database__ConnectionString=... \
-     --from-literal=KEYCLOAK_CLIENT_SECRET=... \
-     -n keydral-system
-   ```
-
----
-
-## Cleanup
-
-```bash
-# Stop all containers
-docker-compose down
-
-# Remove volumes (careful! deletes databse)
-docker-compose down -v
-
-# Remove images
-docker rmi postgres:16-alpine keycloak/keycloak:24.0
-```
-
----
-
-## Next Steps
-
-- [ ] Phase 1B: Database schema & Entity Framework
-- [ ] Phase 1C: Encryption layer implementation
-- [ ] Phase 1D: OIDC middleware & RBAC
-- [ ] Phase 1E: API endpoints
-- [ ] Phase 1F: CLI commands
