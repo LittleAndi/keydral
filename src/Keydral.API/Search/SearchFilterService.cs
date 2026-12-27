@@ -61,6 +61,7 @@ public static class SearchFilterService
             ResourceType = auditLog.ResourceType,
             ResourceId = auditLog.ResourceId,
             ResourceName = auditLog.ResourceName,
+            SecretId = auditLog.SecretId,
             Result = auditLog.Result,
             StatusCode = auditLog.StatusCode,
             ErrorMessage = auditLog.ErrorMessage,

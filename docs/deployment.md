@@ -888,13 +888,28 @@ A value that must not exist any more, not even encrypted, has to be removed from
    USING "Secrets" s
    WHERE s."Id" = v."SecretId"
      AND s."Name" = 'db-password'
+     AND NOT s."IsDeleted"
      AND v."VersionNumber" IN (3, 5)
      AND v."VersionNumber" < s."CurrentVersion";
    ```
 
-4. Remove the value from the database backups as well.
+4. Look for deleted secrets with the same name. They are not in the version list, and there can be several:
 
-For a deleted secret, delete its row in `"Secrets"` instead. That also deletes all its versions, and the name can be used again. The audit log is kept.
+   ```sql
+   SELECT "Id", "CreatedAt", "DeletedAt" FROM "Secrets"
+   WHERE "Name" = 'db-password' AND "IsDeleted"
+   ORDER BY "DeletedAt";
+   ```
+
+   Delete each one that can have the value. That also deletes all its versions. The audit log is kept, but its entries lose the ID of the secret:
+
+   ```sql
+   DELETE FROM "Secrets" WHERE "Id" = '<id>' AND "IsDeleted";
+   ```
+
+5. Remove the value from the database backups as well.
+
+If no secret in use has the name, start with step 4.
 
 ### Upgrading: Paged Version List
 
@@ -902,6 +917,16 @@ For a deleted secret, delete its row in `"Secrets"` instead. That also deletes a
 
 - **Clients must be changed:** the versions are in `items` of a JSON object. Earlier versions returned a JSON array. Without `pageSize`, a page has at most 50 versions, so follow the pages until `hasNextPage` is `false`.
 - **Upgrade the API before the CLI.** `keydral secret versions` cannot read the answer of an earlier API.
+
+### Upgrading: Names of Deleted Secrets
+
+The name of a [deleted secret](api/README.md#delete-secret) can now be used again, for a new and separate secret. Earlier versions returned `409`.
+
+- **Apply the database migration before you start the new version** (`ReuseDeletedSecretNames`). The unique index on the name of a secret now covers only secrets that are not deleted. Without the migration, using such a name again still returns `409`.
+- **`"DeletedAt"` is now set** when a secret is deleted. The migration sets it for secrets that are already deleted, to the time of their last change, which was the deletion.
+- **Audit log:** entries now have a `secretId`, which tells secrets with the same name apart.
+- **Check your own SQL:** several rows in `"Secrets"` can now have the same `"Name"`. Add `AND NOT "IsDeleted"` to queries that find a secret by its name.
+- **The migration cannot be undone** after a name has been used again. The attempt fails and changes nothing.
 
 ### Log Rotation
 

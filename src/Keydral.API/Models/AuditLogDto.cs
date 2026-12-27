@@ -41,6 +41,11 @@ public class AuditLogResponse
     public string ResourceName { get; set; } = string.Empty;
 
     /// <summary>
+    /// ID of the secret that was read or changed. It tells secrets with the same name apart. Null for other entries.
+    /// </summary>
+    public Guid? SecretId { get; set; }
+
+    /// <summary>
     /// Result of the action (SUCCESS, FAILED).
     /// </summary>
     public string Result { get; set; } = string.Empty;

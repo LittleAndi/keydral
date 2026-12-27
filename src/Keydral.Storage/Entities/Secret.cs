@@ -13,8 +13,8 @@ public class Secret
 
     /// <summary>
     /// Human-readable name of the secret (e.g., "db-password", "team-a.api-key").
-    /// Must be unique, also among deleted secrets. The encrypted value is tied to the name, so changing the name requires encrypting
-    /// the value again.
+    /// Must be unique among the secrets that are not deleted. The encrypted value is tied to the name, so changing
+    /// the name requires encrypting the value again.
     /// </summary>
     public string Name { get; set; } = string.Empty;
 

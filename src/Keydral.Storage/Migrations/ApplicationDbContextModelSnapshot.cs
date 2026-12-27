@@ -377,7 +377,8 @@ namespace Keydral.Storage.Migrations
                     b.HasIndex("IsDeleted");
 
                     b.HasIndex("Name")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("NOT \"IsDeleted\"");
 
                     b.HasIndex("UpdatedAt");
 

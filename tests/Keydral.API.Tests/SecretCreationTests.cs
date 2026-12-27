@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json;
+using Keydral.Storage.Entities;
 using Microsoft.EntityFrameworkCore;
 
 namespace Keydral.API.Tests;
@@ -123,6 +125,50 @@ public class SecretCreationTests
         Assert.Equal(existing, unknown);
         Assert.Equal(existing, deleted);
         Assert.Equal(SqliteApiFactory.SecretName, (await context.Secrets.SingleAsync()).Name);
+    }
+
+    [Theory]
+    [InlineData("PUT", "")]
+    [InlineData("POST", "/restore/1")]
+    [InlineData("DELETE", "")]
+    public async Task Change_WhenTheSecretIsReplacedMeanwhile_ChangesNeitherSecret(string method, string path)
+    {
+        using var factory = new SqliteApiFactory();
+        await factory.SeedAsync();
+        using var client = CreateClient(factory, "secret-writer");
+        var newId = Guid.NewGuid();
+        var replaced = string.Empty;
+        factory.BeforeNextSave(async () =>
+        {
+            await using var context = factory.CreateContext();
+            var old = await context.Secrets.SingleAsync();
+            old.IsDeleted = true;
+            await context.SaveChangesAsync();
+            context.Secrets.Add(new Secret
+            {
+                Id = newId,
+                Name = old.Name,
+                EncryptedValue = "AAAA",
+                EncryptionKeyId = old.EncryptionKeyId
+            });
+            await context.SaveChangesAsync();
+            replaced = await DescribeAsync();
+        });
+
+        var (status, _) = await SqliteApiFactory.SendAsync(
+            client, method, $"/api/secrets/{SqliteApiFactory.SecretName}{path}", method == "PUT" ? new { value = Value } : null);
+
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Contains(newId.ToString(), replaced);
+        Assert.Equal(replaced, await DescribeAsync());
+
+        async Task<string> DescribeAsync()
+        {
+            await using var context = factory.CreateContext();
+            var secrets = await context.Secrets.AsNoTracking().OrderBy(secret => secret.Id).ToListAsync();
+            var versions = await context.SecretVersions.AsNoTracking().OrderBy(version => version.Id).ToListAsync();
+            return JsonSerializer.Serialize(new { secrets, versions });
+        }
     }
 
     [Fact]
