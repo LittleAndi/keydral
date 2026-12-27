@@ -54,7 +54,7 @@ Production-grade deployment with high availability and autoscaling.
 
 ```bash
 # Build image
-docker build -f src/Keydral.API/Dockerfile -t myregistry/keydral-api:1.0.0 .
+docker build -t myregistry/keydral-api:1.0.0 .
 
 # Push to registry
 docker push myregistry/keydral-api:1.0.0
@@ -169,7 +169,7 @@ env:
 secrets:
   ASPNETCORE_URLS: https://+:443
   KEYCLOAK_CLIENT_SECRET: {} # Use sealed-secrets or external-secrets
-  DATABASE_CONNECTION_STRING: {} # Use sealed-secrets
+  Database__ConnectionString: {} # Use sealed-secrets. The user is keydral_api, see step 4
 
 postgresql:
   enabled: false # Use managed database (e.g., AWS RDS)
@@ -185,23 +185,7 @@ env:
 
 List only the ingress controller's addresses, not the whole pod or node network. Any machine in a listed network can choose the client address that the API sees. If pod addresses change, run the controller on a dedicated address range. See [Trusted proxies](api/README.md#trusted-proxies).
 
-#### Step 3: Deploy with Helm
-
-```bash
-# Create namespace
-kubectl create namespace keydral
-
-# Deploy with Helm
-helm install keydral ./helm/keydral \
-  -n keydral \
-  -f helm/keydral/values-prod.yaml
-
-# Verify deployment
-kubectl get pods -n keydral
-kubectl get svc -n keydral
-```
-
-#### Step 4: Configure PostgreSQL
+#### Step 3: Configure PostgreSQL
 
 Use managed database services:
 
@@ -230,18 +214,89 @@ az postgres flexible-server create \
   --version 15
 ```
 
-#### Step 5: Apply Database Migrations
+#### Step 4: Create the Tables
+
+The API doesn't change the database schema outside Development. The same image does that as a separate step, with the command `migrate`. Two database users keep the API from changing the schema:
+
+| User | Used by | Permissions |
+|---|---|---|
+| `keydral_user` | `migrate` | Owns the database |
+| `keydral_api` | The API | Reads and changes data. `migrate` sets the permissions for each table |
+
+1. Create both users and the database as the administrator of the server. [create-api-user.sql](../scripts/create-api-user.sql) creates the API's user. `keydral_user` must own the database:
+
+   ```bash
+   # \password asks for the password. The GRANT is needed when the administrator isn't a superuser
+   psql "host=postgres.example.com user=<administrator> dbname=postgres" -c "CREATE ROLE keydral_user LOGIN" \
+     -c "\password keydral_user" -c "GRANT keydral_user TO CURRENT_USER"
+   psql "host=postgres.example.com user=<administrator> dbname=postgres" -c "CREATE DATABASE keydral_prod OWNER keydral_user"
+
+   read -rs API_DATABASE_PASSWORD && export API_DATABASE_PASSWORD
+   psql "host=postgres.example.com user=<administrator> dbname=keydral_prod" -f scripts/create-api-user.sql
+   ```
+
+2. Store the connection string of `keydral_user` in a secret that only the migration uses. `migrate.env` has one line: `Database__ConnectionString=Host=postgres.example.com;Database=keydral_prod;Username=keydral_user;Password=...;SSL Mode=VerifyFull`. Connect to PostgreSQL directly, not through a pooler such as PgBouncer.
+
+   ```bash
+   kubectl create namespace keydral
+   kubectl create secret generic keydral-migrate -n keydral --from-env-file=migrate.env
+   rm migrate.env
+   ```
+
+3. Create `keydral-migrate.yaml`:
+
+   ```yaml
+   apiVersion: batch/v1
+   kind: Job
+   metadata:
+     name: keydral-migrate-1-0-0 # a new name for each version
+     namespace: keydral
+   spec:
+     backoffLimit: 0
+     template:
+       spec:
+         restartPolicy: Never
+         securityContext:
+           runAsNonRoot: true
+           runAsUser: 1000
+         containers:
+           - name: migrate
+             image: myregistry/keydral-api:1.0.0 # the version that you are about to deploy
+             args: ["migrate"]
+             env:
+               - name: Database__ApiUser
+                 value: keydral_api
+             envFrom:
+               - secretRef:
+                   name: keydral-migrate
+             securityContext:
+               allowPrivilegeEscalation: false
+               readOnlyRootFilesystem: true
+               capabilities:
+                 drop: ["ALL"]
+   ```
+
+4. Run it, and continue only when it has completed:
+
+   ```bash
+   kubectl apply -f keydral-migrate.yaml
+   kubectl wait --for=condition=complete --timeout=15m -n keydral job/keydral-migrate-1-0-0
+   kubectl logs -n keydral job/keydral-migrate-1-0-0
+   ```
+
+   The last line of the log is `The database is up to date`. If `kubectl wait` times out, the migration has failed or is still running. The log says which.
+
+#### Step 5: Deploy with Helm
 
 ```bash
-# Port-forward to Kubernetes pod
-kubectl port-forward -n keydral svc/keydral 5001:80 &
+# Deploy with Helm
+helm install keydral ./helm/keydral \
+  -n keydral \
+  -f helm/keydral/values-prod.yaml
 
-# Run migrations
-dotnet ef database update
-
-# Or via pod exec
-kubectl exec -it deployment/keydral -n keydral -- \
-  dotnet ef database update
+# Verify deployment
+kubectl get pods -n keydral
+kubectl get svc -n keydral
 ```
 
 ---
@@ -290,13 +345,14 @@ services:
       ASPNETCORE_URLS: https://+:443;http://+:80
       Keycloak__Url: https://keycloak.example.com
       Keycloak__Realm: keydral
-      DATABASE_PASSWORD: ${DATABASE_PASSWORD}
+      Database__ConnectionString: Host=postgres;Database=keydral_prod;Username=keydral_api;Password=${API_DATABASE_PASSWORD}
       KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
     volumes:
       - ./certs:/app/certs:ro
       - ./logs:/app/logs
     depends_on:
-      - postgres
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5001/health"]
@@ -304,17 +360,33 @@ services:
       timeout: 10s
       retries: 3
 
+  # Creates or upgrades the tables and exits. The API starts only if this succeeds.
+  migrate:
+    image: myregistry/keydral-api:1.0.0 # always the same version as api
+    command: ["migrate"]
+    environment:
+      Database__ConnectionString: Host=postgres;Database=keydral_prod;Username=keydral_user;Password=${DATABASE_PASSWORD}
+      Database__ApiUser: keydral_api
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
   postgres:
     image: postgres:15-alpine
     environment:
       POSTGRES_DB: keydral_prod
       POSTGRES_USER: keydral_user
       POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      API_DATABASE_PASSWORD: ${API_DATABASE_PASSWORD}
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      # Creates the API's database user when the volume is new
+      - ./scripts/create-api-user.sql:/docker-entrypoint-initdb.d/create-api-user.sql:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U keydral_user"]
+      # With -h, the server isn't reported as ready while it is still being set up
+      test: ["CMD-SHELL", "pg_isready -U keydral_user -h localhost"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -325,10 +397,13 @@ volumes:
 
 #### Step 3: Deploy
 
+Copy [create-api-user.sql](../scripts/create-api-user.sql) to `scripts/` next to the Compose file first.
+
 ```bash
 # Create .env file with secrets
 cat > .env << EOF
-DATABASE_PASSWORD=$(openssl rand -base32)
+DATABASE_PASSWORD=$(openssl rand -hex 32)
+API_DATABASE_PASSWORD=$(openssl rand -hex 32)
 KEYCLOAK_CLIENT_SECRET=your-keycloak-client-secret
 EOF
 
@@ -337,7 +412,10 @@ docker-compose -f docker-compose.prod.yml up -d
 
 # Verify
 docker-compose -f docker-compose.prod.yml ps
+docker-compose -f docker-compose.prod.yml logs migrate
 ```
+
+The last line from `migrate` is `The database is up to date`. If it fails, `up` reports that the service didn't complete successfully, and the API doesn't start.
 
 ---
 
@@ -577,6 +655,8 @@ CREATE INDEX idx_audit_logs_timestamp ON AuditLogs(Timestamp DESC);
 
 ### Zero-Downtime Deployments
 
+Only for versions without new database migrations. For other versions, follow [Database Migrations](#database-migrations).
+
 ```bash
 # Kubernetes rolling update
 kubectl set image deployment/keydral \
@@ -592,14 +672,63 @@ kubectl rollout undo deployment/keydral -n keydral
 
 ### Database Migrations
 
-```bash
-# Run migrations before deploying new API version
-kubectl exec -it deployment/keydral -n keydral -- \
-  dotnet ef database update
+A new version can need changes to the database. The command `migrate` in the new image makes them. It exits with code 1 and an error that starts with `The migration failed` if something goes wrong. The API doesn't check the database when it starts, so never start a new version after a failed migration.
 
-# Verify schema changes
-kubectl exec -it deployment/keydral -n keydral -- \
-  dotnet ef dbcontext info
+Read the `Upgrading` sections below first. Then stop the API, back up, migrate, and start the new version. Changes made after the backup would be lost if you have to restore it, which is why the API is stopped first.
+
+**Docker Compose:** set the new version for both `api` and `migrate` in `docker-compose.prod.yml`.
+
+```bash
+# Back up, read the whole file to check it, run migrate, and start the API. Each step needs the one before it
+BACKUP=keydral-$(date +%Y%m%d-%H%M%S).dump
+docker-compose -f docker-compose.prod.yml pull api migrate \
+  && docker-compose -f docker-compose.prod.yml stop api \
+  && docker-compose -f docker-compose.prod.yml exec -T postgres \
+    pg_dump -U keydral_user -Fc keydral_prod > "$BACKUP" \
+  && docker-compose -f docker-compose.prod.yml exec -T postgres \
+    pg_restore -f /dev/null < "$BACKUP" \
+  && docker-compose -f docker-compose.prod.yml up -d
+
+docker-compose -f docker-compose.prod.yml logs migrate
+```
+
+**Kubernetes:** set the new version in `keydral-migrate.yaml`, in the image and in the name of the Job.
+
+```bash
+# Continue when all pods are gone: they finish their requests first
+kubectl scale deployment/keydral --replicas=0 -n keydral
+kubectl wait --for=delete pod -l app=keydral -n keydral --timeout=2m
+
+# Back up, read the whole file to check it, migrate, and deploy. Each step needs the one before it
+BACKUP=keydral-$(date +%Y%m%d-%H%M%S).dump
+pg_dump -h postgres.example.com -U keydral_user -Fc keydral_prod > "$BACKUP" \
+  && pg_restore -f /dev/null "$BACKUP" \
+  && kubectl apply -f keydral-migrate.yaml \
+  && kubectl wait --for=condition=complete --timeout=15m -n keydral job/keydral-migrate-1-1-0 \
+  && kubectl set image deployment/keydral keydral=myregistry/keydral-api:1.1.0 -n keydral \
+  && kubectl scale deployment/keydral --replicas=3 -n keydral
+```
+
+**If a migration fails,** its own changes are undone, but migrations that completed before it stay. Correct the cause and run `migrate` again: it continues where it stopped. Keep the backup from before the first attempt. With Docker Compose, repeat only `docker-compose -f docker-compose.prod.yml up -d`. On Kubernetes, first delete the failed Job with `kubectl delete job keydral-migrate-1-1-0 -n keydral`, because a Job runs only once. To return to the earlier version instead, restore the backup before you start it. Keep the API stopped while you do that:
+
+```bash
+# Deletes the current database. With Docker Compose, run the commands with "exec -T postgres", without -h,
+# and use keydral_user as the administrator
+dropdb -h postgres.example.com -U <administrator> --force keydral_prod
+createdb -h postgres.example.com -U <administrator> -O keydral_user keydral_prod
+pg_restore -h postgres.example.com -U <administrator> -d keydral_prod --exit-on-error < <backup file>
+```
+
+**Overlapping runs** wait for each other, so a second run does no harm. It logs `Waiting for another run to finish`.
+
+**Permissions:** every run gives the user in `Database__ApiUser` the permissions it needs on each table, also on new ones, and removes others that it was given on them. The user can only read and add entries in `"AuditLogs"` and `"EncryptionKeys"`, and can't delete rows in any table. It has no access to the migration history. Use another user to archive audit entries.
+
+**From one database user to two:** `keydral_user` must own the database and its tables. If another user owns the database, run `ALTER DATABASE keydral_prod OWNER TO keydral_user` as an administrator first. If the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, update the Compose file as shown above, and run:
+
+```bash
+docker-compose -f docker-compose.prod.yml up -d --wait postgres
+docker-compose -f docker-compose.prod.yml exec postgres \
+  psql -U keydral_user -d keydral_prod -f /docker-entrypoint-initdb.d/create-api-user.sql
 ```
 
 ### Upgrading: Policy Evaluation

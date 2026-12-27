@@ -51,6 +51,33 @@ jobs:
             exit 1
           fi
 
+      # What docs/deployment.md describes for production: the image, and a separate database user for the API.
+      - name: Create a database with the image
+        env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: ci-only-password
+          API_DATABASE_PASSWORD: ci-only-api-password
+          Database__ConnectionString: Host=localhost;Database=keydral_image;Username=postgres;Password=ci-only-password
+          Database__ApiUser: keydral_api
+        run: |
+          docker build -t keydral-api:ci .
+          psql -c 'CREATE DATABASE keydral_image'
+          psql -d keydral_image -f scripts/create-api-user.sql
+          migrate() {
+            docker run --rm --network host --user 1000 --read-only --cap-drop ALL \
+              -e Database__ConnectionString -e Database__ApiUser keydral-api:ci migrate
+          }
+          migrate
+          migrate
+          PGUSER=keydral_api PGPASSWORD=$API_DATABASE_PASSWORD \
+            psql -d keydral_image -v ON_ERROR_STOP=1 -c 'SELECT "Name" FROM "Roles"'
+          psql -d keydral_image -c 'DROP TABLE "__EFMigrationsHistory"'
+          if migrate; then
+            echo "::error::A failed migration was not reported"
+            exit 1
+          fi
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
