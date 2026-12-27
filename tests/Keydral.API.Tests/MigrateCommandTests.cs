@@ -6,6 +6,7 @@ using Keydral.Storage;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Serilog.Core;
 
@@ -16,6 +17,9 @@ namespace Keydral.API.Tests;
 /// </summary>
 public class MigrateCommandTests
 {
+    private const string AspireSetting = "ConnectionStrings__keydral";
+    private const string StartApi = "--urls=http://127.0.0.1:0";
+
     [Theory]
     [InlineData("migrat")]
     [InlineData("migrate 20260315003211_InitialSchema")]
@@ -28,14 +32,48 @@ public class MigrateCommandTests
     }
 
     [Theory]
+    [InlineData(MigrateCommand.Name)]
+    [InlineData(StartApi)]
+    public async Task MissingConnectionStringIsReported(string arguments)
+    {
+        var (exitCode, output) = await RunAsync("", arguments: arguments);
+
+        Assert.NotEqual(0, exitCode);
+        Assert.Contains(DatabaseConnection.Missing, output);
+    }
+
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData("", " ", null)]
+    [InlineData("Host=aspire", "Host=standalone", "Host=aspire")]
+    [InlineData(null, "Host=standalone", "Host=standalone")]
+    [InlineData("", "Host=standalone", "Host=standalone")]
+    public void ConnectionStringComesFromAspireOrTheDatabaseSection(string? aspire, string? standalone, string? expected)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:keydral"] = aspire,
+            ["Database:ConnectionString"] = standalone
+        }).Build();
+
+        Assert.Equal(expected, DatabaseConnection.Find(configuration));
+    }
+
+    [Theory]
     [InlineData("postgresql://owner:not-in-the-log@127.0.0.1:1/keydral?sslmode=require")]
     [InlineData("Host=127.0.0.1;Port=1;Password=first;not-in-the-log=x")]
-    public async Task InvalidConnectionStringIsNotShown(string connectionString)
+    [InlineData("Host=127.0.0.1;Port=1;Password=first;not-in-the-log")]
+    [InlineData("Host=127.0.0.1;Port=1;Password=first;not-in-the-log=x", "Database__ConnectionString")]
+    [InlineData("Host=127.0.0.1;Port=1;Password=first;not-in-the-log=x", AspireSetting, StartApi)]
+    [InlineData("Host=127.0.0.1;Port=1;Password=first;not-in-the-log=x", "Database__ConnectionString", StartApi)]
+    [InlineData("Host=127.0.0.1;Port=1;Password=first;not-in-the-log=x", AspireSetting, StartApi, "Development")]
+    public async Task InvalidConnectionStringIsNotShown(
+        string connectionString, string setting = AspireSetting, string arguments = MigrateCommand.Name, string environment = "Production")
     {
-        var (exitCode, output) = await RunAsync(connectionString);
+        var (exitCode, output) = await RunAsync(connectionString, arguments: arguments, setting: setting, environment: environment);
 
-        Assert.Equal(1, exitCode);
-        Assert.Contains("the connection string is not valid", output);
+        Assert.NotEqual(0, exitCode);
+        Assert.Contains(DatabaseConnection.Invalid, output);
         Assert.DoesNotContain("not-in-the-log", output, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -51,7 +89,8 @@ public class MigrateCommandTests
     }
 
     internal static async Task<(int ExitCode, string Output)> RunAsync(
-        string connectionString, string? apiUser = null, string arguments = MigrateCommand.Name)
+        string connectionString, string? apiUser = null, string arguments = MigrateCommand.Name,
+        string setting = AspireSetting, string environment = "Production")
     {
         var startInfo = new ProcessStartInfo("dotnet")
         {
@@ -62,8 +101,10 @@ public class MigrateCommandTests
         startInfo.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Keydral.API.dll"));
         foreach (var argument in arguments.Split(' '))
             startInfo.ArgumentList.Add(argument);
-        startInfo.Environment["ASPNETCORE_ENVIRONMENT"] = "Production";
-        startInfo.Environment["ConnectionStrings__keydral"] = connectionString;
+        startInfo.Environment["ASPNETCORE_ENVIRONMENT"] = environment;
+        startInfo.Environment[AspireSetting] = "";
+        startInfo.Environment["Database__ConnectionString"] = "";
+        startInfo.Environment[setting] = connectionString;
         startInfo.Environment["Database__ApiUser"] = apiUser;
 
         using var process = Process.Start(startInfo)!;
@@ -206,13 +247,13 @@ public sealed class PostgreSqlMigrateCommandTests : IAsyncLifetime
         await CreateApiUserAsync();
         Assert.Equal(0, await MigrateCommand.RunAsync(Owner, _name, Logger.None));
         // Permissions that the user should not have are removed again.
-        await ExecuteAsync(Owner, $"""GRANT UPDATE, DELETE ON "AuditLogs" TO {_name}""");
+        await ExecuteAsync(Owner, $"""GRANT UPDATE, DELETE ON "AuditLogs", "SecretVersions" TO {_name}""");
 
         Assert.Equal(0, await MigrateCommand.RunAsync(Owner, _name, Logger.None));
 
         await using var context = CreateContext();
         var expected = context.Model.GetEntityTypes()
-            .Select(entity => entity.GetTableName() is var table && table is "AuditLogs" or "EncryptionKeys"
+            .Select(entity => entity.GetTableName() is var table && table is "AuditLogs" or "EncryptionKeys" or "SecretVersions"
                 ? $"{table}: INSERT SELECT"
                 : $"{table}: INSERT SELECT UPDATE");
         Assert.Equal(expected.Order(StringComparer.Ordinal), (await QueryAsync(
@@ -256,6 +297,7 @@ public sealed class PostgreSqlMigrateCommandTests : IAsyncLifetime
             ("GET", "/api/secrets/db-password", null, HttpStatusCode.OK),
             ("GET", "/api/secrets", null, HttpStatusCode.OK),
             ("GET", "/api/secrets/db-password/versions", null, HttpStatusCode.OK),
+            ("POST", "/api/secrets/db-password/restore/1", null, HttpStatusCode.OK),
             ("GET", "/api/secrets/search?q=db", null, HttpStatusCode.OK),
             ("DELETE", "/api/secrets/db-password", null, HttpStatusCode.NoContent),
             ("GET", "/api/policies", null, HttpStatusCode.OK),
@@ -271,6 +313,7 @@ public sealed class PostgreSqlMigrateCommandTests : IAsyncLifetime
 
         await using var context = CreateContext();
         Assert.False(await context.AuditLogs.AnyAsync(entry => entry.Result != "SUCCESS"));
+        Assert.Equal([1, 2, 3], await context.SecretVersions.Select(version => version.VersionNumber).Order().ToListAsync());
     }
 
     [PostgreSqlFact]

@@ -1,3 +1,4 @@
+using Keydral.API;
 using Keydral.API.Authentication;
 using Keydral.API.Authorization;
 using Keydral.API.Commands;
@@ -35,16 +36,12 @@ Log.Logger = new LoggerConfiguration()
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ConnectionStrings__keydral is injected by Aspire; Database:ConnectionString is the fallback for standalone runs
-string? GetConnectionString() => builder.Configuration.GetConnectionString("keydral")
-    ?? builder.Configuration["Database:ConnectionString"];
-
 // Commands start with a word; settings start with - or /, or contain =
 if (args is [var command, ..] && !command.StartsWith('-') && !command.StartsWith('/') && !command.Contains('='))
 {
     var exitCode = 1;
     if (args is [MigrateCommand.Name])
-        exitCode = await MigrateCommand.RunAsync(GetConnectionString(), builder.Configuration["Database:ApiUser"], Log.Logger);
+        exitCode = await MigrateCommand.RunAsync(DatabaseConnection.Find(builder.Configuration), builder.Configuration["Database:ApiUser"], Log.Logger);
     else
         Log.Error("Unknown command: {Command}. The only command is {Migrate}, without arguments", string.Join(' ', args), MigrateCommand.Name);
     await Log.CloseAndFlushAsync();
@@ -88,7 +85,9 @@ builder.Host.UseSerilog();
 builder.Services.AddEndpointsApiExplorer();
 
 // Add database context and repositories
-builder.Services.AddDbContext<ApplicationDbContext>(options => options.UseNpgsql(GetConnectionString()));
+builder.Services.AddDbContext<ApplicationDbContext>(options => options.UseNpgsql(
+    // Without a connection string, dotnet ef can still add a migration. The API checks it after Build.
+    DatabaseConnection.Find(builder.Configuration) is { } connectionString ? DatabaseConnection.Parse(connectionString).ConnectionString : null));
 builder.Services.AddScoped<ISecretRepository, SecretRepository>();
 builder.Services.AddScoped<IPolicyRepository, PolicyRepository>();
 builder.Services.AddScoped<IAuditLogRepository, AuditLogRepository>();
@@ -114,6 +113,9 @@ builder.Services.AddApiRateLimiting(builder.Configuration);
 builder.Services.AddOpenApi();
 
 var app = builder.Build();
+
+// Stop if the connection string is missing or not valid.
+DatabaseConnection.Parse(DatabaseConnection.Find(app.Configuration));
 
 // Run EF Core migrations automatically in Development (covers Aspire-orchestrated runs).
 // Other environments run the migrate command before the API starts.

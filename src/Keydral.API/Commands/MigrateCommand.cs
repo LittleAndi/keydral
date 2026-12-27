@@ -25,7 +25,8 @@ internal static class MigrateCommand
     private static readonly Dictionary<string, string> Permissions = new()
     {
         ["AuditLogs"] = "SELECT, INSERT",
-        ["EncryptionKeys"] = "SELECT, INSERT"
+        ["EncryptionKeys"] = "SELECT, INSERT",
+        ["SecretVersions"] = "SELECT, INSERT"
     };
 
     // Owners of a table, and members of the role that owns it, can always change it.
@@ -49,13 +50,13 @@ internal static class MigrateCommand
         NpgsqlConnectionStringBuilder target;
         try
         {
+            target = DatabaseConnection.Parse(connectionString);
             // Without pooling, closing the connection ends the session, which releases the lock.
-            target = new NpgsqlConnectionStringBuilder(connectionString) { Pooling = false };
+            target.Pooling = false;
         }
-        catch (Exception)
+        catch (InvalidOperationException ex)
         {
-            // The exception can quote a part of the connection string, which holds the password.
-            logger.Error("The migration failed: the connection string is not valid. Use the format Host=...;Database=...;Username=...;Password=...");
+            logger.Error("The migration failed. {Reason}", ex.Message);
             return 1;
         }
 

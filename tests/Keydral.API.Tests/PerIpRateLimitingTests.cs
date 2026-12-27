@@ -260,6 +260,7 @@ internal sealed class PerIpTestFactory(
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.UseSetting("Database:ConnectionString", KeydralApiFactory.UnusedConnection);
         builder.UseSetting("RateLimiting:Enabled", enabled.ToString());
         builder.UseSetting("RateLimiting:PerIp:PermitLimit", perIpLimit.ToString());
         foreach (var (key, value) in settings ?? [])

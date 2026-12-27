@@ -765,7 +765,7 @@ pg_restore -h postgres.example.com -U <administrator> -d keydral_prod --exit-on-
 
 **Overlapping runs** wait for each other, so a second run does no harm. It logs `Waiting for another run to finish`.
 
-**Permissions:** every run gives the user in `Database__ApiUser` the permissions it needs on each table, also on new ones, and removes others that it was given on them. The user can only read and add entries in `"AuditLogs"` and `"EncryptionKeys"`, and can't delete rows in any table. It has no access to the migration history. Use another user to archive audit entries.
+**Permissions:** every run gives the user in `Database__ApiUser` the permissions it needs on each table, also on new ones, and removes others that it was given on them. The user can only read and add entries in `"AuditLogs"`, `"EncryptionKeys"` and `"SecretVersions"`, and can't delete rows in any table. It has no access to the migration history. Use another user to archive audit entries.
 
 **From one database user to two:** `keydral_user` must own the database and its tables. If another user owns the database, run `ALTER DATABASE keydral_prod OWNER TO keydral_user` as an administrator first. If the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, update the Compose file as shown above, and run:
 
@@ -870,7 +870,7 @@ Keydral now keeps the value of every version of a secret, encrypted, and can [re
 - **The history of an existing secret starts with its current value.** The migration copies that value, still encrypted, to `"SecretVersions"` under its current version number. It needs no master key. Values that were overwritten before the upgrade are lost: a secret with version number 5 has no versions 1 to 4, and restoring one of them returns `404`. `createdBy` is `null` for a copied version other than 1, because it was not recorded.
 - **Values that cannot be decrypted are not copied:** those without a complete set of encryption fields, or whose master key is not in `"EncryptionKeys"`. See [Stored Secrets](#upgrading-stored-secrets).
 - **Stop all instances of the earlier version soon after the migration.** They still work, but do not save versions. If one of them changes a secret, the new version copies that value to the history the next time the secret is updated or restored. If the secret is changed twice by earlier instances, the value in between is lost.
-- **The database user needs** `SELECT` and `INSERT` on `"SecretVersions"`.
+- **The API's database user needs** only `SELECT` and `INSERT` on `"SecretVersions"`. The first version of `migrate` also gave it `UPDATE`. Run `migrate` from the new image once to remove that, even if there are no new migrations.
 - **All versions are kept,** also after a secret is deleted. The table grows with every change. To remove a value completely, see [below](#remove-an-earlier-value).
 - **Undoing the migration deletes the version history.** Current values are not affected.
 - **Clients:** restoring returned `501` before. It now returns `200` with the new version number, without the value.
@@ -1109,7 +1109,8 @@ export KEYCLOAK_URL=http://localhost:8080
 export KEYCLOAK_REALM=keydral
 export KEYCLOAK_CLIENT_ID=keydral-api
 export KEYCLOAK_CLIENT_SECRET=<from-step-2>
-export DATABASE_CONNECTION_STRING="Server=localhost;Port=5432;Database=keydral;User Id=keydral;Password=keydral_dev_password;"
+# Stored in your user profile, so that dotnet ef can use it too, also in other terminals
+dotnet user-secrets set "Database:ConnectionString" "Host=localhost;Database=keydral;Username=keydral;Password=keydral_dev_password"
 
 dotnet run
 ```
@@ -1141,7 +1142,7 @@ curl http://localhost:5000/health
 #### Database
 
 ```
-DATABASE_CONNECTION_STRING=Server=<host>;Port=5432;Database=keydral;User Id=keydral;Password=<pwd>;
+Database__ConnectionString=Server=<host>;Port=5432;Database=keydral;User Id=keydral;Password=<pwd>;
 DATABASE_PROVIDER=postgres      # or sqlite for dev
 ```
 
@@ -1335,7 +1336,7 @@ For Kubernetes deployment:
 3. Secrets management (instead of env files):
    ```bash
    kubectl create secret generic keydral-secrets \
-     --from-literal=DATABASE_CONNECTION_STRING=... \
+     --from-literal=Database__ConnectionString=... \
      --from-literal=KEYCLOAK_CLIENT_SECRET=... \
      -n keydral-system
    ```

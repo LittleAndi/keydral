@@ -203,7 +203,7 @@ When modifying or adding an `Options` class, update `appsettings.json` (and any 
 | `Encryption`        | `EncryptionOptions`        | `Validate()` on startup  |
 | `AuditLogging`      | `AuditLoggingOptions`      | Bound via `Configure<T>` |
 | `ReverseProxy`      | `ReverseProxyOptions`      | Validated on startup     |
-| `ConnectionStrings` | Consumed by `AddDbContext` | EF startup               |
+| `Database`, `ConnectionStrings` | Read by `DatabaseConnection` | On startup, but only that one of them is set |
 
 **`Keycloak` section shape** (matches `KeycloakOptions`):
 

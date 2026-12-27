@@ -311,6 +311,10 @@ podman-compose exec postgres pg_isready -U keydral_user -d keydral_dev
 ```bash
 cd src/Keydral.API
 
+# The database in docker-compose.yml. The API and dotnet ef both use this setting in Development.
+# The environment variable Database__ConnectionString overrides it. Aspire and the Dev Container set their own
+dotnet user-secrets set "Database:ConnectionString" "Host=localhost;Database=keydral;Username=keydral;Password=keydral_dev_password"
+
 # Apply pending migrations
 dotnet ef database update
 
@@ -725,8 +729,8 @@ Located at `src/Keydral.API/appsettings.Development.json`:
     "ClientId": "keydral-api",
     "ClientSecret": "YOUR_SECRET"
   },
-  "ConnectionStrings": {
-    "DefaultConnection": "Host=localhost;Port=5432;Database=keydral_dev;Username=keydral_user;Password=keydral_password"
+  "Database": {
+    "ConnectionString": "Host=localhost;Database=keydral;Username=<user>;Password=<password>"
   },
   "Serilog": {
     "MinimumLevel": "Debug",

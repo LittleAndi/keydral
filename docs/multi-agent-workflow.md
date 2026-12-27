@@ -458,7 +458,7 @@ Every new `appsettings.json` key must exactly match the corresponding `Options` 
 | `Keycloak` | `KeycloakOptions` | `Validate()` on startup |
 | `Encryption` | `EncryptionOptions` | `Validate()` on startup |
 | `AuditLogging` | `AuditLoggingOptions` | Bound via `Configure<T>` |
-| `ConnectionStrings` | Consumed by `AddDbContext` | EF startup |
+| `Database`, `ConnectionStrings` | Read by `DatabaseConnection` | On startup, but only that one of them is set |
 
 ### 5.8 Test expectations for security paths
 
