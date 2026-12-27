@@ -142,6 +142,9 @@ spec:
             - name: keys
               mountPath: /etc/keydral-keys
               readOnly: true
+            - name: db-ca # the certificate authorities of the database server, see step 3
+              mountPath: /etc/keydral-db-ca
+              readOnly: true
             - name: logs
               mountPath: /app/logs
       volumes:
@@ -149,6 +152,9 @@ spec:
           secret:
             secretName: keydral-keys
             defaultMode: 0440
+        - name: db-ca
+          configMap:
+            name: keydral-db-ca # see step 4
         - name: logs
           emptyDir: {}
 ---
@@ -239,9 +245,14 @@ aws rds describe-db-instances \
 
 # Show the administrator's user name and password
 aws secretsmanager get-secret-value --secret-id "<secret ARN>" --query SecretString --output text
+
+# Download the certificates of the RDS certificate authorities
+curl --fail --show-error -o global-bundle.pem https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem
 ```
 
-The security group must allow the cluster and the machine where you run step 4 to connect to port 5432. In step 4, `<administrator>` is `keydral_admin`. RDS changes its password every seven days by default, so read it from Secrets Manager each time. The connection strings in step 4 and step 5 use `SSL Mode=VerifyFull`, so `migrate` and the API must trust the [certificate authority of RDS](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html).
+The security group must allow the cluster and the machine where you run step 4 to connect to port 5432. In step 4, `<administrator>` is `keydral_admin`. RDS changes its password every seven days by default, so read it from Secrets Manager each time.
+
+RDS server certificates are issued by Amazon's own [certificate authorities](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html), which neither the image nor most operating systems trust. The commands and connection strings in this guide therefore check the server against `global-bundle.pem`. Keep the file: `psql` and the backup commands need it too. Replace `postgres.example.com` with the address that RDS shows, not with a DNS name of your own, because the certificate must match the host name.
 
 **Azure Database for PostgreSQL:**
 
@@ -254,6 +265,14 @@ az postgres flexible-server create \
   --tier Burstable \
   --version 15
 ```
+
+The [certificate authorities that Azure uses](https://learn.microsoft.com/en-us/azure/postgresql/security/security-tls) are public, and the image already trusts them. Change these parts of the guide:
+
+- Don't create the ConfigMap `keydral-db-ca` in step 4, and remove the volume `db-ca` and its mount from `keydral.yaml` and `keydral-migrate.yaml`.
+- Leave out `Root Certificate` in the connection strings, but keep `SSL Mode=VerifyFull`.
+- In the commands, use `sslrootcert=system` and `PGSSLROOTCERT=system` instead of the file. This needs version 16 or later of `psql` and the other PostgreSQL client tools.
+
+**A server with a certificate from your own certificate authority:** use the certificate of that authority as `global-bundle.pem`.
 
 #### Step 4: Create the Tables
 
@@ -268,20 +287,24 @@ The API doesn't change the database schema outside Development. The same image d
 
    ```bash
    # \password asks for the password. The GRANT is needed when the administrator isn't a superuser
-   psql "host=postgres.example.com user=<administrator> dbname=postgres" -c "CREATE ROLE keydral_user LOGIN" \
-     -c "\password keydral_user" -c "GRANT keydral_user TO CURRENT_USER"
-   psql "host=postgres.example.com user=<administrator> dbname=postgres" -c "CREATE DATABASE keydral_prod OWNER keydral_user"
+   psql "host=postgres.example.com user=<administrator> dbname=postgres sslmode=verify-full sslrootcert=global-bundle.pem" \
+     -c "CREATE ROLE keydral_user LOGIN" -c "\password keydral_user" -c "GRANT keydral_user TO CURRENT_USER"
+   psql "host=postgres.example.com user=<administrator> dbname=postgres sslmode=verify-full sslrootcert=global-bundle.pem" \
+     -c "CREATE DATABASE keydral_prod OWNER keydral_user"
 
    read -rs API_DATABASE_PASSWORD && export API_DATABASE_PASSWORD
-   psql "host=postgres.example.com user=<administrator> dbname=keydral_prod" -f scripts/create-api-user.sql
+   psql "host=postgres.example.com user=<administrator> dbname=keydral_prod sslmode=verify-full sslrootcert=global-bundle.pem" \
+     -f scripts/create-api-user.sql
    ```
 
-2. Store the connection string of `keydral_user` in a secret that only the migration uses. `migrate.env` has one line: `Database__ConnectionString=Host=postgres.example.com;Database=keydral_prod;Username=keydral_user;Password=...;SSL Mode=VerifyFull`. Connect to PostgreSQL directly, not through a pooler such as PgBouncer.
+2. Store the connection string of `keydral_user` in a secret that only the migration uses. `migrate.env` has one line: `Database__ConnectionString=Host=postgres.example.com;Database=keydral_prod;Username=keydral_user;Password=...;SSL Mode=VerifyFull;Root Certificate=/etc/keydral-db-ca/global-bundle.pem`. Connect to PostgreSQL directly, not through a pooler such as PgBouncer. The ConfigMap `keydral-db-ca` holds the certificates from step 3, for `migrate` and the API.
 
    ```bash
    kubectl create namespace keydral
    kubectl create secret generic keydral-migrate -n keydral --from-env-file=migrate.env
    rm migrate.env
+
+   kubectl create configmap keydral-db-ca -n keydral --from-file=global-bundle.pem
    ```
 
 3. Create `keydral-migrate.yaml`:
@@ -315,6 +338,14 @@ The API doesn't change the database schema outside Development. The same image d
                readOnlyRootFilesystem: true
                capabilities:
                  drop: ["ALL"]
+             volumeMounts:
+               - name: db-ca
+                 mountPath: /etc/keydral-db-ca
+                 readOnly: true
+         volumes:
+           - name: db-ca
+             configMap:
+               name: keydral-db-ca
    ```
 
 4. Run it, and continue only when it has completed:
@@ -329,7 +360,7 @@ The API doesn't change the database schema outside Development. The same image d
 
 #### Step 5: Deploy
 
-1. Store the connection string of `keydral_api` in a secret. `api.env` has one line: `Database__ConnectionString=Host=postgres.example.com;Database=keydral_prod;Username=keydral_api;Password=...;SSL Mode=VerifyFull`.
+1. Store the connection string of `keydral_api` in a secret. `api.env` has one line: `Database__ConnectionString=Host=postgres.example.com;Database=keydral_prod;Username=keydral_api;Password=...;SSL Mode=VerifyFull;Root Certificate=/etc/keydral-db-ca/global-bundle.pem`.
 
    ```bash
    kubectl create secret generic keydral-api -n keydral --from-env-file=api.env
@@ -344,6 +375,12 @@ The API doesn't change the database schema outside Development. The same image d
    kubectl apply -f keydral.yaml
    kubectl rollout status deployment/keydral -n keydral --timeout=5m
    kubectl get pods,svc,ingress -n keydral
+   ```
+
+5. The health checks test neither the database nor the master key, so pods can be ready when the API can't use them. Create the [first user and policy](SETUP.md#first-user-roles-and-policies), and then store and read a test secret. If that fails, look for the reason in the log:
+
+   ```bash
+   kubectl logs -n keydral -l app=keydral --tail=-1 | grep -iE "connection to database|SSL handshake|master key"
    ```
 
 ---
@@ -606,7 +643,7 @@ spec:
 
 # Enable SSL for database connection
 # In connection string:
-# Host=postgres.example.com;SSL Mode=VerifyFull
+# Host=postgres.example.com;SSL Mode=VerifyFull;Root Certificate=/etc/keydral-db-ca/global-bundle.pem
 ```
 
 ---
@@ -616,6 +653,8 @@ spec:
 ### Backup Strategy
 
 **Automated Daily Backups:**
+
+For a server outside Docker Compose, the script needs the certificates from [step 3](#step-3-configure-postgresql) of the installation. Copy them to a fixed place first: `sudo install -D -m 644 global-bundle.pem /etc/keydral/global-bundle.pem`.
 
 ```bash
 #!/bin/bash
@@ -627,6 +666,7 @@ umask 077 # only the user that runs the script can read the backups
 PGHOST=postgres.example.com
 PGUSER=keydral_user
 PGDATABASE=keydral_prod
+export PGSSLMODE=verify-full PGSSLROOTCERT=/etc/keydral/global-bundle.pem
 BACKUP_DIR=/backups/keydral
 DATE=$(date +%Y%m%d_%H%M%S)
 
@@ -766,6 +806,7 @@ kubectl scale deployment/keydral --replicas=0 -n keydral
 kubectl wait --for=delete pod -l app=keydral -n keydral --timeout=2m
 
 # Back up, read the whole file to check it, migrate, and deploy. Each step needs the one before it
+export PGSSLMODE=verify-full PGSSLROOTCERT=global-bundle.pem # the file from step 3 of the installation
 BACKUP=keydral-$(date +%Y%m%d-%H%M%S).dump
 (umask 077; pg_dump -h postgres.example.com -U keydral_user -Fc keydral_prod > "$BACKUP") \
   && pg_restore -f /dev/null "$BACKUP" \
@@ -780,6 +821,7 @@ BACKUP=keydral-$(date +%Y%m%d-%H%M%S).dump
 ```bash
 # Deletes the current database. With Docker Compose, run the commands with "exec -T postgres", without -h,
 # and use keydral_user as the administrator
+export PGSSLMODE=verify-full PGSSLROOTCERT=global-bundle.pem # the file from step 3 of the installation
 dropdb -h postgres.example.com -U <administrator> --force keydral_prod
 createdb -h postgres.example.com -U <administrator> -O keydral_user keydral_prod
 pg_restore -h postgres.example.com -U <administrator> -d keydral_prod --exit-on-error < <backup file>
@@ -796,6 +838,44 @@ docker-compose -f docker-compose.prod.yml up -d --wait postgres
 docker-compose -f docker-compose.prod.yml exec postgres \
   psql -U keydral_user -d keydral_prod -f /docker-entrypoint-initdb.d/create-api-user.sql
 ```
+
+### Database Certificate Authorities
+
+Before the database server gets a certificate from an authority that `global-bundle.pem` doesn't contain, update the file. For RDS, download it again as in [step 3](#step-3-configure-postgresql). For your own certificate authority, add the new certificate to the file, and keep the old one until the server has changed. Replace the copy for the backups too, and then update the ConfigMap and restart the API:
+
+```bash
+kubectl create configmap keydral-db-ca -n keydral --from-file=global-bundle.pem --dry-run=client -o yaml \
+  | kubectl replace -f - \
+  && kubectl rollout restart deployment/keydral -n keydral
+```
+
+### Upgrading: Database Certificate Authorities
+
+For Kubernetes with manifests from an earlier version of this guide. The client commands in this guide now need `global-bundle.pem`, and `migrate` and the API read it from a ConfigMap. For Azure, see [step 3](#step-3-configure-postgresql) instead: nothing has to be mounted. Make this change on its own, **before** you upgrade to a new version:
+
+1. Get `global-bundle.pem` as in [step 3](#step-3-configure-postgresql) of the installation. Copy it to `/etc/keydral` and add the `export` line to your backup script: see [Backup Strategy](#backup-strategy).
+2. Add the volume `db-ca` and its mount to `keydral.yaml` and `keydral-migrate.yaml`. In `secretRef`, change the names of the secrets to `keydral-api-2` and `keydral-migrate-2`. Keep the image version that is running now.
+3. Write `migrate.env` and `api.env` again as in [step 4](#step-4-create-the-tables) and [step 5](#step-5-deploy), with the same passwords and with `Root Certificate`.
+4. Create the ConfigMap and the new secrets, and start the API with them. You can run this again if a step fails:
+
+   ```bash
+   kubectl create configmap keydral-db-ca -n keydral --from-file=global-bundle.pem --dry-run=client -o yaml \
+       | kubectl apply --server-side -f - \
+     && kubectl create secret generic keydral-migrate-2 -n keydral --from-env-file=migrate.env --dry-run=client -o yaml \
+       | kubectl apply --server-side -f - \
+     && kubectl create secret generic keydral-api-2 -n keydral --from-env-file=api.env --dry-run=client -o yaml \
+       | kubectl apply --server-side -f - \
+     && kubectl apply -f keydral.yaml \
+     && kubectl rollout status deployment/keydral -n keydral --timeout=5m
+   ```
+
+5. Store and read a test secret, as in [step 5](#step-5-deploy). If that fails, go back with `kubectl rollout undo deployment/keydral -n keydral`. The old secrets haven't changed.
+6. When it works, delete the files and the old secrets:
+
+   ```bash
+   rm migrate.env api.env
+   kubectl delete secret keydral-api keydral-migrate -n keydral
+   ```
 
 ### Upgrading: Policy Evaluation
 
@@ -1034,6 +1114,7 @@ kubectl scale deployment/keydral --replicas=0 -n keydral
 kubectl wait --for=delete pod -l app=keydral -n keydral --timeout=2m
 
 # Check the backup, replace the database, count the secrets, and start the API. Each step needs the one before it
+export PGSSLMODE=verify-full PGSSLROOTCERT=global-bundle.pem # the file from step 3 of the installation
 BACKUP=keydral_20260115_020000.dump
 pg_restore -f /dev/null "$BACKUP" \
   && dropdb -h postgres.example.com -U "<administrator>" --force keydral_prod \
@@ -1096,6 +1177,7 @@ Retain audit logs for compliance (typically 1-7 years). This copies the entries 
 # Copy the old entries to a table of their own, export it, and remove it. Each step needs the one before it
 ARCHIVE=audit_$(date +%Y%m%d).sql.gz
 set -o pipefail # so that a failed export stops the steps after it
+export PGSSLMODE=verify-full PGSSLROOTCERT=global-bundle.pem # the file from step 3 of the installation
 psql -h postgres.example.com -U keydral_user -d keydral_prod -v ON_ERROR_STOP=1 \
     -c "CREATE TABLE \"AuditLogs_Archive\" AS SELECT * FROM \"AuditLogs\" WHERE \"Timestamp\" < CURRENT_DATE - INTERVAL '1 year'" \
   && (umask 077; pg_dump -h postgres.example.com -U keydral_user -t '"AuditLogs_Archive"' keydral_prod | gzip > "$ARCHIVE") \
@@ -1139,6 +1221,7 @@ curl https://keydral.example.com/health
 | --------------------------- | ------------------------------------------- |
 | Pod crashes on startup      | Check logs: `kubectl logs <pod> -n keydral` |
 | Database connection timeout | Verify security groups/network policies     |
+| `Exception while performing SSL handshake` in the log of `migrate` or the API | The server's certificate isn't trusted, or it is for another host name. Check `Host` and `Root Certificate` in the connection string, and the ConfigMap `keydral-db-ca`: see [step 3](#step-3-configure-postgresql) |
 | High API latency            | Check database indexes                      |
 | Audit logs filling up       | Configure log archival to cold storage      |
 
