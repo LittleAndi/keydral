@@ -924,6 +924,23 @@ The name of a [deleted secret](api/README.md#delete-secret) can now be used agai
 - **Check your own SQL:** several rows in `"Secrets"` can now have the same `"Name"`. Add `AND NOT "IsDeleted"` to queries that find a secret by its name.
 - **The migration cannot be undone** after a name has been used again. The attempt fails and changes nothing.
 
+### Upgrading: Container User
+
+The image now runs as user 1654, the user `app` in the .NET images, unless the deployment sets another user. There is no database migration.
+
+- **Nothing changes for containers with their own user setting,** such as `runAsUser` on Kubernetes, `user` in a Compose file or `docker run --user`. The examples in this guide set the user of the API. The `migrate` service in the Compose file doesn't, and needs no change, because it uses no mounted files.
+- **For other containers, change the owner of the mounted files before you start the new version.** User 1654 must be able to read the master key and the private key of the certificate, and to write to the log folder and the files in it:
+
+  ```bash
+  sudo chown 1654:1654 <master key file> <certificate key file>
+  sudo chmod 600 <master key file> <certificate key file>
+  sudo chown -R 1654:1654 <log folder>
+  ```
+
+  If you mount a folder that holds one of the keys, user 1654 must be able to open that folder too. You can also keep the owner and set the user that the files belong to, with `user` or `--user`.
+- **If you skip this step,** the API doesn't start without access to the certificate key. Without access to the master key it starts, and `/health` returns `200`, but secrets can't be stored or read. If the user can't open the folder of the master key, the log says `Master key file not found`. Correct the owner then, and don't create a new key: it can't read the stored secrets. Without access to the log folder it writes its log only to the console. After the upgrade, store and read a test secret, and check that the log folder has new entries.
+- **Images that you build from this one** also use the new user in their `RUN` steps. Add `USER root` before steps that need it, and `USER 1654` after them.
+
 ### Log Rotation
 
 ```bash

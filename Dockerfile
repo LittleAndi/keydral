@@ -31,6 +31,12 @@ WORKDIR /app
 # Copy published app
 COPY --from=builder /app/publish .
 
+# The API writes its log files here
+RUN mkdir logs && chown $APP_UID:$APP_UID logs
+
+# The user "app" of the base image, as a number so that Kubernetes can check runAsNonRoot
+USER $APP_UID
+
 # Expose port
 EXPOSE 5000
 
