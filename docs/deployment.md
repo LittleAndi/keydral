@@ -580,7 +580,7 @@ spec:
 
 # Enable SSL for database connection
 # In connection string:
-# Host=postgres.example.com;SSLMode=Require;TrustServerCertificate=false
+# Host=postgres.example.com;SSL Mode=VerifyFull
 ```
 
 ---
