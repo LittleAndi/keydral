@@ -273,6 +273,19 @@ Don't hide the `NU1900` to `NU1905` warnings with `NoWarn`. The check ignores it
 
 ---
 
+### Formatting
+
+The build fails when `dotnet format` would change a file. Run it before you push:
+
+```bash
+dotnet format                      # fix
+dotnet format --verify-no-changes  # check, as CI does
+```
+
+Run it after `dotnet ef migrations add` too. The tool writes a byte order mark (BOM) in the new migration, which `.editorconfig` doesn't allow.
+
+---
+
 ### Test Quality
 
 - Every test method must contain at least one assertion.

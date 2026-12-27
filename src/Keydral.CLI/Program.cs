@@ -1,4 +1,4 @@
-﻿using Spectre.Console;
+using Spectre.Console;
 using Keydral.CLI.Config;
 using Keydral.CLI.Commands;
 using Keydral.CLI.Services;
