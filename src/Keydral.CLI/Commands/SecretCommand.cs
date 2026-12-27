@@ -6,7 +6,7 @@ using System.Globalization;
 namespace Keydral.CLI.Commands;
 
 /// <summary>
-/// Command for secret operations (get, set, delete, list).
+/// Command for secret operations (get, set, delete, list, search, versions, restore).
 /// </summary>
 public class SecretCommand
 {
@@ -55,6 +55,10 @@ public class SecretCommand
                 case "search":
                     await SearchSecretsAsync(client);
                     return 0;
+                case "versions":
+                    return await ListVersionsAsync(client);
+                case "restore":
+                    return await RestoreSecretAsync(client);
                 default:
                     _console.MarkupLine($"[bold red]✗ Unknown operation:[/] {ConsoleText.Escape(_operation)}");
                     return 1;
@@ -277,6 +281,105 @@ public class SecretCommand
         }
 
         _console.Write(table);
+    }
+
+    private async Task<int> ListVersionsAsync(SecretsApiClient client)
+    {
+        var asJson = false;
+        int? pageNumber = null;
+        int? pageSize = null;
+        var isValid = _args.Length > 0;
+        for (var index = 1; index < _args.Length; index++)
+        {
+            switch (_args[index])
+            {
+                case "--page-number":
+                    pageNumber = ParsePositiveInt(ReadRequiredValue(_args, ref index, "--page-number"), "--page-number");
+                    break;
+                case "--page-size":
+                    pageSize = ParsePositiveInt(ReadRequiredValue(_args, ref index, "--page-size"), "--page-size");
+                    if (pageSize > SecretsApiClient.MaxPageSize)
+                        throw new InvalidOperationException($"--page-size must be at most {SecretsApiClient.MaxPageSize}");
+                    break;
+                case "--json":
+                    asJson = true;
+                    break;
+                default:
+                    isValid = false;
+                    break;
+            }
+        }
+
+        if (!isValid)
+        {
+            _console.MarkupLine(
+                "[yellow]Usage:[/] keydral secret versions <name> [[--page-number <number>]] [[--page-size <size>]] [[--json]]");
+            return 1;
+        }
+
+        var name = _args[0];
+        // A very long history has more pages than the API allows requests per minute, so one page can be chosen.
+        var page = pageNumber is null && pageSize is null
+            ? null
+            : await client.GetSecretVersionsPageAsync(name, pageNumber ?? 1, pageSize ?? 50);
+        var versions = page?.Items ?? await client.GetSecretVersionsAsync(name);
+
+        if (asJson)
+        {
+            // One page is written with its totals, which show whether there are more versions.
+            // The serializer escapes control characters. A markup line would break long lines.
+            _console.Profile.Out.Writer.WriteLine(System.Text.Json.JsonSerializer.Serialize<object>(
+                page is null ? versions : page, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
+
+        if (versions.Count == 0 && page is { TotalCount: > 0 })
+        {
+            _console.MarkupLine($"[dim]No versions on page {page.PageNumber}. The secret has {page.TotalCount} versions.[/]");
+            return 0;
+        }
+
+        if (versions.Count == 0)
+        {
+            // The API gives the same answer in both cases.
+            _console.MarkupLine($"[dim]No versions found. The secret {ConsoleText.Escape(name)} does not exist or has no version history.[/]");
+            return 0;
+        }
+
+        var table = new Table();
+        table.AddColumn("[cyan]Version[/]");
+        table.AddColumn("[cyan]Created At[/]");
+        table.AddColumn("[cyan]Created By[/]");
+        table.AddColumn("[cyan]Change[/]");
+
+        foreach (var version in versions)
+        {
+            table.AddRow(
+                version.VersionNumber.ToString(),
+                version.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss"),
+                ConsoleText.Escape(version.CreatedBy ?? "-"),
+                ConsoleText.Escape(version.ChangeDescription ?? "-"));
+        }
+
+        _console.Write(table);
+        if (page is not null)
+            _console.MarkupLine($"[dim]Page {page.PageNumber}: {versions.Count} of {page.TotalCount} versions[/]");
+        return 0;
+    }
+
+    private async Task<int> RestoreSecretAsync(SecretsApiClient client)
+    {
+        if (_args.Length != 2)
+        {
+            _console.MarkupLine("[yellow]Usage:[/] keydral secret restore <name> <version>");
+            return 1;
+        }
+
+        var version = ParsePositiveInt(_args[1], "The version");
+        var result = await client.RestoreSecretAsync(_args[0], version);
+        _console.MarkupLine(
+            $"[bold green]✓ Version {version} restored:[/] {ConsoleText.Escape(result.Name)} (now v{result.Version})");
+        return 0;
     }
 
     private static string ReadRequiredValue(string[] args, ref int index, string optionName)

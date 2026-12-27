@@ -400,13 +400,18 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
     }
 
     /// <summary>
-    /// Get all versions of a secret, without their encrypted values.
+    /// Get a page of the versions of a secret, oldest first and without their encrypted values, and how many
+    /// there are in total.
     /// </summary>
-    public async Task<IEnumerable<SecretVersion>> GetSecretVersionsAsync(Guid secretId, CancellationToken cancellationToken = default)
+    public async Task<(IEnumerable<SecretVersion> Items, int TotalCount)> GetSecretVersionsAsync(
+        Guid secretId, int pageNumber, int pageSize, CancellationToken cancellationToken = default)
     {
-        return await Context.SecretVersions
-            .Where(v => v.SecretId == secretId)
+        var versions = Context.SecretVersions.Where(v => v.SecretId == secretId);
+        var totalCount = await versions.CountAsync(cancellationToken);
+        var items = await versions
             .OrderBy(v => v.VersionNumber)
+            .Skip((pageNumber - 1) * pageSize)
+            .Take(pageSize)
             .Select(v => new SecretVersion
             {
                 Id = v.Id,
@@ -418,6 +423,8 @@ public class SecretRepository : AuditedRepository<Secret>, ISecretRepository
                 CreatedBy = v.CreatedBy
             })
             .ToListAsync(cancellationToken);
+
+        return (items, totalCount);
     }
 
     /// <summary>

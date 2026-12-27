@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Net;
@@ -342,24 +341,5 @@ public class PostgreSqlSecretPermissionTests
 
         var names = page.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("name").GetString());
         return (page.GetProperty("totalCount").GetInt32(), string.Join(',', names));
-    }
-
-    private sealed class CommandRecorder : DbCommandInterceptor
-    {
-        public ConcurrentQueue<string> Texts { get; } = new();
-
-        public async Task WaitForAsync(string text)
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            while (!Texts.Any(command => command.Contains(text)))
-                await Task.Delay(10, timeout.Token);
-        }
-
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
-        {
-            Texts.Enqueue(command.CommandText);
-            return ValueTask.FromResult(result);
-        }
     }
 }

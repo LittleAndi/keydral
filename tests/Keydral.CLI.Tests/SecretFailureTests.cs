@@ -18,7 +18,7 @@ public class SecretFailureTests
     private const string Value = "plaintext-value";
     private const string Token = TemporaryConfig.AccessToken;
 
-    private static readonly string[] Operations = ["get", "set", "delete", "versions"];
+    private static readonly string[] Operations = ["get", "set", "delete", "versions", "restore"];
 
     /// <summary>
     /// Statuses, and a text that only the message for this status has.
@@ -87,6 +87,7 @@ public class SecretFailureTests
     [InlineData("versions", false)]
     [InlineData("set", true)]
     [InlineData("delete", true)]
+    [InlineData("restore", true)]
     public async Task LostAnswer_WarnsThatAChangeMayBeSaved(string operation, bool isWarned)
     {
         Exception[] exceptions =
@@ -109,6 +110,8 @@ public class SecretFailureTests
     [InlineData("get", "")]
     [InlineData("set", "null")]
     [InlineData("versions", "<html>")]
+    [InlineData("versions", "[]")]
+    [InlineData("restore", "<html>")]
     public async Task UnreadableAnswer_IsAFailure(string operation, string body)
     {
         var client = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
@@ -128,6 +131,19 @@ public class SecretFailureTests
         var client = CreateClient(_ => new HttpResponseMessage(status) { Content = new StringContent(body) });
 
         Assert.Contains("the reason", await GetFailureAsync(client, "set"));
+    }
+
+    [Theory]
+    [InlineData("Secret not found")]
+    [InlineData("The secret has no such version. Nothing was changed.")]
+    public async Task RestoreNotFound_TellsWhatIsMissing(string reason)
+    {
+        using var server = new StubServer(HttpStatusCode.NotFound, JsonSerializer.Serialize(reason));
+
+        var (exitCode, output) = await RunAsync(server.Url, "restore");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains($"Could not restore version 2 of the secret {Name}: {reason}", output);
     }
 
     [Fact]
@@ -187,10 +203,14 @@ public class SecretFailureTests
     [InlineData("get")]
     [InlineData("set")]
     [InlineData("delete")]
+    [InlineData("versions")]
+    [InlineData("restore")]
     public async Task Command_WhenRequestFails_ReturnsFailure(string operation)
     {
-        foreach (var (status, expected) in Failures)
+        foreach (var (status, statusText) in Failures)
         {
+            // The API says whether the secret or the version is missing.
+            var expected = (operation, status) == ("restore", 404) ? "[2J[red]reason" : statusText;
             using var server = new StubServer((HttpStatusCode)status, JsonSerializer.Serialize("\x1b[2J[red]reason"));
 
             var (exitCode, output) = await RunAsync(server.Url, operation);
@@ -208,6 +228,8 @@ public class SecretFailureTests
     [InlineData("get")]
     [InlineData("set")]
     [InlineData("delete")]
+    [InlineData("versions")]
+    [InlineData("restore")]
     public async Task Command_WhenNothingListens_ReturnsFailure(string operation)
     {
         var (exitCode, output) = await RunAsync($"http://127.0.0.1:{GetClosedPort()}", operation);
@@ -222,7 +244,9 @@ public class SecretFailureTests
     [InlineData("get", HttpStatusCode.OK)]
     [InlineData("set", HttpStatusCode.Created)]
     [InlineData("delete", HttpStatusCode.NoContent)]
-    public async Task Command_WhenRequestSucceeds_ReturnsSuccess(string operation, HttpStatusCode status)
+    [InlineData("versions", HttpStatusCode.OK, "/versions")]
+    [InlineData("restore", HttpStatusCode.OK, "/restore/2")]
+    public async Task Command_WhenRequestSucceeds_ReturnsSuccess(string operation, HttpStatusCode status, string subPath = "")
     {
         var body = operation == "delete" ? "" : JsonSerializer.Serialize(new { name = Name, value = "x", version = 1 });
         using var server = new StubServer(status, body);
@@ -230,19 +254,61 @@ public class SecretFailureTests
         var (exitCode, _) = await RunAsync(server.Url, operation);
 
         Assert.Equal(0, exitCode);
-        Assert.Equal($"/api/secrets/{Name}", Assert.Single(server.Requests).Path);
+        Assert.Equal($"/api/secrets/{Name}{subPath}", Assert.Single(server.Requests).Path);
     }
 
     [Theory]
     [InlineData("get")]
     [InlineData("set")]
     [InlineData("delete")]
+    [InlineData("versions")]
+    [InlineData("restore")]
     [InlineData("unknown")]
     public async Task Command_WithoutArguments_ReturnsFailure(string operation)
     {
         var (exitCode, _) = await RunAsync("http://localhost", operation, []);
 
         Assert.Equal(1, exitCode);
+    }
+
+    [Theory]
+    [InlineData("versions", "Usage", Name, "--unknown")]
+    [InlineData("versions", "Usage", Name, "--json", "more")]
+    [InlineData("versions", "must be a positive integer", Name, "--page-number", "0")]
+    [InlineData("versions", "Missing value", Name, "--page-size")]
+    [InlineData("versions", "must be at most 200", Name, "--page-size", "201")]
+    [InlineData("restore", "Usage", Name)]
+    [InlineData("restore", "Usage", Name, "1", "more")]
+    [InlineData("restore", "must be a positive integer", Name, "0")]
+    [InlineData("restore", "must be a positive integer", Name, "-1")]
+    [InlineData("restore", "must be a positive integer", Name, "v1")]
+    [InlineData("restore", "must be a positive integer", Name, "99999999999")]
+    public async Task Command_WithInvalidArguments_SendsNothing(string operation, string expected, params string[] args)
+    {
+        using var server = new StubServer(HttpStatusCode.OK, "{}");
+
+        var (exitCode, output) = await RunAsync(server.Url, operation, args);
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains(expected, output);
+        Assert.Empty(server.Requests);
+    }
+
+    /// <summary>
+    /// The answer always says that there are more versions, so following the pages would send more requests.
+    /// </summary>
+    [Theory]
+    [InlineData("--page-number", "2")]
+    [InlineData("--page-size", "1")]
+    [InlineData("--page-number", "2", "--page-size", "1", "--json")]
+    public async Task Versions_WithPageOptions_RequestsOnePage(params string[] options)
+    {
+        using var server = new StubServer(HttpStatusCode.OK, """{"items":[{"versionNumber":1}],"totalCount":3}""");
+
+        var (exitCode, _) = await RunAsync(server.Url, "versions", [Name, .. options]);
+
+        Assert.Equal(0, exitCode);
+        Assert.Single(server.Requests);
     }
 
     private static SecretsApiClient CreateClient(
@@ -259,6 +325,7 @@ public class SecretFailureTests
             "get" => client.GetSecretAsync(name),
             "set" => client.SetSecretAsync(name, Value),
             "delete" => client.DeleteSecretAsync(name),
+            "restore" => client.RestoreSecretAsync(name, 2),
             _ => (Task)client.GetSecretVersionsAsync(name)
         });
 
@@ -279,7 +346,12 @@ public class SecretFailureTests
         var exitCode = await new SecretCommand(
             config.CreateManager(),
             operation,
-            args ?? (operation == "set" ? [Name, Value] : [Name]),
+            args ?? operation switch
+            {
+                "set" => [Name, Value],
+                "restore" => [Name, "2"],
+                _ => [Name]
+            },
             new AnsweringConsole(console, "y"),
             TextWriter.Null).ExecuteAsync();
 

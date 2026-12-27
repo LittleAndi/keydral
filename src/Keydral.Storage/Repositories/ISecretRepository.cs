@@ -62,9 +62,11 @@ public interface ISecretRepository : IAuditedRepository<Secret>
     Task<bool> IsNameOfDeletedSecretAsync(string name, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Get all versions of a secret, without their encrypted values.
+    /// Get a page of the versions of a secret, oldest first and without their encrypted values, and how many
+    /// there are in total.
     /// </summary>
-    Task<IEnumerable<SecretVersion>> GetSecretVersionsAsync(Guid secretId, CancellationToken cancellationToken = default);
+    Task<(IEnumerable<SecretVersion> Items, int TotalCount)> GetSecretVersionsAsync(
+        Guid secretId, int pageNumber, int pageSize, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Get a specific version of a secret.

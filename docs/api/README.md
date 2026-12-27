@@ -279,44 +279,60 @@ Soft-delete a secret (marks as inactive). The name stays in use. The encrypted v
 
 ### Get Secret Versions
 
-**GET** `/api/secrets/{name}/versions`
+**GET** `/api/secrets/{name}/versions?pageNumber=1&pageSize=50`
 
-List the versions of a secret, oldest first. The list never contains values. Every create, update and restore adds a version, and all versions are kept.
+List the versions of a secret, oldest first, in [pages](#pagination). The list never contains values. Every create, update and restore adds a version, and all versions are kept.
 
 Values that were replaced before version history was added are not in the list: see [Upgrading: Version History](../deployment.md#upgrading-version-history).
 
-**Path Parameters:**
+**Parameters:**
 
-- `name` (string): Secret name (URL-encoded)
+- `name` (path, string): Secret name (URL-encoded)
+- `pageNumber` (query, int): Page number (default: 1)
+- `pageSize` (query, int): Items per page (default: 50, maximum: 200)
 
 **Response:**
 
 ```json
-[
-  {
-    "versionNumber": 1,
-    "changeDescription": null,
-    "createdAt": "2026-03-15T10:30:00Z",
-    "createdBy": "john@example.com"
-  },
-  {
-    "versionNumber": 2,
-    "changeDescription": null,
-    "createdAt": "2026-03-15T11:00:00Z",
-    "createdBy": "john@example.com"
-  },
-  {
-    "versionNumber": 3,
-    "changeDescription": "Restored from version 1",
-    "createdAt": "2026-03-15T12:00:00Z",
-    "createdBy": "jane@example.com"
-  }
-]
+{
+  "items": [
+    {
+      "versionNumber": 1,
+      "changeDescription": null,
+      "createdAt": "2026-03-15T10:30:00Z",
+      "createdBy": "john@example.com"
+    },
+    {
+      "versionNumber": 2,
+      "changeDescription": null,
+      "createdAt": "2026-03-15T11:00:00Z",
+      "createdBy": "john@example.com"
+    },
+    {
+      "versionNumber": 3,
+      "changeDescription": "Restored from version 1",
+      "createdAt": "2026-03-15T12:00:00Z",
+      "createdBy": "jane@example.com"
+    }
+  ],
+  "pageNumber": 1,
+  "pageSize": 50,
+  "totalCount": 3,
+  "totalPages": 1,
+  "hasNextPage": false
+}
 ```
 
 - `changeDescription`: Set by a restore, otherwise `null`
 - `createdBy`: The user who stored this version. `null` if that is not known
-- A secret that does not exist, or is deleted, has an empty list
+- A secret that does not exist, or is deleted, has an empty list with `totalCount` 0
+
+The CLI shows every page, or one page with `--page-number` or `--page-size`. Use these for a history with more pages than the [rate limit](#rate-limiting) allows requests. With `--json`, every page together is a JSON array, and one page is an object as above:
+
+```bash
+keydral secret versions db-password
+keydral secret versions db-password --page-number 3 --page-size 200
+```
 
 **Errors:**
 
@@ -343,6 +359,12 @@ Make the value of an earlier version the current value. It is stored as a new ve
   "version": 3,
   "updatedAt": "2026-03-15T12:00:00Z"
 }
+```
+
+With the CLI, for version 1:
+
+```bash
+keydral secret restore db-password 1
 ```
 
 **Errors:**
@@ -827,7 +849,7 @@ All limits use a **6-segment sliding window** (replenished every 10 seconds) for
 
 ## Pagination
 
-List endpoints support cursor-based pagination:
+List endpoints return their results in pages:
 
 ```json
 {

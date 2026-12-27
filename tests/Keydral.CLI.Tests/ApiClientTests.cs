@@ -29,6 +29,74 @@ public class ApiClientTests
     }
 
     [Fact]
+    public async Task GetSecretVersions_FollowsEveryPage()
+    {
+        var paths = new List<string>();
+        var client = CreateClient(request =>
+        {
+            paths.Add(request.RequestUri!.PathAndQuery);
+            return Json(paths.Count == 1
+                ? """{"items":[{"versionNumber":1,"createdBy":"alice"}],"totalCount":2}"""
+                : """{"items":[{"versionNumber":2,"changeDescription":"Restored from version 1"}],"totalCount":2}""");
+        });
+
+        var versions = await client.GetSecretVersionsAsync("a b");
+
+        Assert.Equal(
+            [(1, "alice", null), (2, null, "Restored from version 1")],
+            versions.Select(version => (version.VersionNumber, version.CreatedBy, version.ChangeDescription)));
+        Assert.Equal(
+            ["/api/secrets/a%20b/versions?pageNumber=1&pageSize=200", "/api/secrets/a%20b/versions?pageNumber=2&pageSize=200"],
+            paths);
+    }
+
+    [Fact]
+    public async Task GetSecretVersionsPage_RequestsThatPage()
+    {
+        string? path = null;
+        var client = CreateClient(request =>
+        {
+            path = request.RequestUri!.PathAndQuery;
+            return Json("""{"items":[{"versionNumber":21}],"pageNumber":3,"totalCount":50}""");
+        });
+
+        var page = await client.GetSecretVersionsPageAsync("a", 3, 10);
+
+        Assert.Equal("/api/secrets/a/versions?pageNumber=3&pageSize=10", path);
+        Assert.Equal((21, 3, 50), (Assert.Single(page.Items).VersionNumber, page.PageNumber, page.TotalCount));
+    }
+
+    [Fact]
+    public async Task GetSecretVersions_WhenALaterPageFails_ReturnsNoPartialList()
+    {
+        var requests = 0;
+        var client = CreateClient(_ => ++requests == 1
+            ? Json("""{"items":[{"versionNumber":1}],"totalCount":2}""")
+            : new HttpResponseMessage(HttpStatusCode.TooManyRequests));
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => client.GetSecretVersionsAsync("a"));
+
+        Assert.Contains("Too many requests", error.Message);
+    }
+
+    [Fact]
+    public async Task RestoreSecret_PostsTheVersion()
+    {
+        HttpMethod? method = null;
+        string? path = null;
+        var client = CreateClient(request =>
+        {
+            (method, path) = (request.Method, request.RequestUri!.PathAndQuery);
+            return Json("""{"name":"a b","version":4,"updatedAt":"2026-03-15T12:00:00Z"}""");
+        });
+
+        var restored = await client.RestoreSecretAsync("a b", 2);
+
+        Assert.Equal((HttpMethod.Post, "/api/secrets/a%20b/restore/2"), (method, path));
+        Assert.Equal(("a b", 4), (restored.Name, restored.Version));
+    }
+
+    [Fact]
     public async Task SearchAuditLogs_ReportsFailureInsteadOfReturningNothing()
     {
         var client = CreateClient(_ => new HttpResponseMessage(HttpStatusCode.Forbidden));
@@ -53,6 +121,7 @@ public class ApiClientTests
             () => client.GetSecretAsync("a"),
             () => client.DeleteSecretAsync("a"),
             () => client.GetSecretVersionsAsync("a"),
+            () => client.RestoreSecretAsync("a", 1),
             () => client.ListSecretsAsync()
         ];
 

@@ -66,6 +66,111 @@ public class CommandOutputTests
     }
 
     [Fact]
+    public async Task SecretVersions_ShowsPlainText()
+    {
+        var output = await RunSecretAsync("versions", Page(new
+        {
+            versionNumber = 3,
+            changeDescription = $"change{SpecialText}",
+            createdAt = DateTime.UnixEpoch,
+            createdBy = $"creator{SpecialText}"
+        }));
+
+        AssertPlainCells(output, "creator", "change");
+        Assert.Contains(" 3 ", output);
+        Assert.Contains(" 1970-01-01 00:00:00 ", output);
+    }
+
+    /// <summary>
+    /// The API never sends a value here. If it did, the command would not show it.
+    /// </summary>
+    [Theory]
+    [InlineData("versions")]
+    [InlineData("versions", "--json")]
+    [InlineData("restore", "2")]
+    public async Task SecretVersionsAndRestore_NeverShowAValue(string operation, params string[] options)
+    {
+        const string value = "plaintext-value";
+        var response = JsonSerializer.Serialize(new
+        {
+            name = "name",
+            version = 4,
+            value,
+            items = new[] { new { versionNumber = 1, value, encryptedValue = value } },
+            totalCount = 1
+        });
+
+        var output = await RunSecretAsync(operation, response, args: ["name", .. options]);
+
+        Assert.NotEmpty(output);
+        Assert.DoesNotContain(value, output);
+    }
+
+    [Fact]
+    public async Task SecretVersions_AsJson_WritesEveryFieldEscaped()
+    {
+        var creator = $"creator{SpecialText}{new string('x', 400)}";
+
+        var output = await RunSecretAsync(
+            "versions",
+            Page(new { versionNumber = 3, changeDescription = (string?)null, createdAt = DateTime.UnixEpoch, createdBy = creator }),
+            args: ["name", "--json"]);
+
+        AssertNoControlCharacters(output);
+        var version = Assert.Single(JsonDocument.Parse(output).RootElement.EnumerateArray());
+        Assert.Equal(
+            ["changeDescription", "createdAt", "createdBy", "versionNumber"],
+            version.EnumerateObject().Select(property => property.Name).Order());
+        Assert.Equal((3, creator), (version.GetProperty("versionNumber").GetInt32(), version.GetProperty("createdBy").GetString()));
+    }
+
+    [Fact]
+    public async Task SecretVersions_WithoutVersions_SaysSo()
+    {
+        const string response = """{"items":[],"totalCount":0}""";
+
+        var text = await RunSecretAsync("versions", response, args: ["[red]name"]);
+        var json = await RunSecretAsync("versions", response, args: ["name", "--json"]);
+
+        Assert.Contains("The secret [red]name does not exist or has no version history.", text);
+        Assert.Equal("[]", json.Trim());
+    }
+
+    [Theory]
+    [InlineData("""{"items":[{"versionNumber":3}],"pageNumber":2,"totalCount":3}""", "Page 2: 1 of 3 versions")]
+    [InlineData("""{"items":[],"pageNumber":2,"totalCount":3}""", "No versions on page 2. The secret has 3 versions.")]
+    [InlineData("""{"items":[],"pageNumber":2,"totalCount":0}""", "does not exist or has no version history")]
+    public async Task SecretVersions_WithPageOptions_ShowsOnePage(string response, string expected)
+    {
+        var output = await RunSecretAsync(
+            "versions", response, args: ["name", "--page-number", "2", "--page-size", "2"]);
+
+        Assert.Contains(expected, output);
+    }
+
+    [Fact]
+    public async Task SecretVersions_WithPageOptionsAsJson_ShowsThatThereAreMore()
+    {
+        var output = await RunSecretAsync(
+            "versions",
+            """{"items":[{"versionNumber":1}],"pageNumber":1,"pageSize":200,"totalCount":300,"hasNextPage":true}""",
+            args: ["name", "--page-size", "200", "--json"]);
+
+        var page = JsonDocument.Parse(output).RootElement;
+        Assert.Equal(1, page.GetProperty("items")[0].GetProperty("versionNumber").GetInt32());
+        Assert.Equal((300, true), (page.GetProperty("totalCount").GetInt32(), page.GetProperty("hasNextPage").GetBoolean()));
+    }
+
+    [Fact]
+    public async Task SecretRestore_ShowsNewVersionAsPlainText()
+    {
+        var output = await RunSecretAsync(
+            "restore", JsonSerializer.Serialize(new { name = $"name{SpecialText}", version = 4 }), args: ["name", "2"]);
+
+        Assert.Equal($"✓ Version 2 restored: name{SpecialTextShown} (now v4){Environment.NewLine}", output);
+    }
+
+    [Fact]
     public async Task SecretGet_ShowsNameAndDescriptionAsPlainText()
     {
         var output = await RunSecretAsync("get", Secret("value", $"name{SpecialText}", $"description{SpecialText}"));
@@ -138,14 +243,15 @@ public class CommandOutputTests
     }
 
     private static async Task<string> RunSecretAsync(
-        string operation, string response, bool isTerminal = false, TextWriter? error = null, bool ansi = false)
+        string operation, string response, bool isTerminal = false, TextWriter? error = null, bool ansi = false,
+        string[]? args = null)
     {
         using var server = new StubServer(HttpStatusCode.OK, response);
         using var config = CreateConfig(server);
         using var output = new TestOutput(isTerminal, ansi);
 
         await new SecretCommand(
-            config.CreateManager(), operation, ["name"], output.CreateConsole(), error ?? TextWriter.Null).ExecuteAsync();
+            config.CreateManager(), operation, args ?? ["name"], output.CreateConsole(), error ?? TextWriter.Null).ExecuteAsync();
 
         return output.ToString();
     }

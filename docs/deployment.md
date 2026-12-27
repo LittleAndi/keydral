@@ -880,7 +880,7 @@ Keydral now keeps the value of every version of a secret, encrypted, and can [re
 A value that must not exist any more, not even encrypted, has to be removed from the database by hand. Follow this order:
 
 1. Store a new value with `PUT /api/secrets/{name}`. If you skip this step and remove the version that is still current, the API copies its value back to the history the next time the secret changes.
-2. List the versions with `GET /api/secrets/{name}/versions`. A version that was restored from the unwanted one has the same value, so remove it too.
+2. List the versions with `keydral secret versions <name>`, or with `GET /api/secrets/{name}/versions`, which returns them in pages. A version that was restored from the unwanted one has the same value, so remove it too.
 3. Delete the versions, but never the current one:
 
    ```sql
@@ -895,6 +895,13 @@ A value that must not exist any more, not even encrypted, has to be removed from
 4. Remove the value from the database backups as well.
 
 For a deleted secret, delete its row in `"Secrets"` instead. That also deletes all its versions, and the name can be used again. The audit log is kept.
+
+### Upgrading: Paged Version List
+
+`GET /api/secrets/{name}/versions` now returns the versions in [pages](api/README.md#get-secret-versions), like the other lists. There is no database migration.
+
+- **Clients must be changed:** the versions are in `items` of a JSON object. Earlier versions returned a JSON array. Without `pageSize`, a page has at most 50 versions, so follow the pages until `hasNextPage` is `false`.
+- **Upgrade the API before the CLI.** `keydral secret versions` cannot read the answer of an earlier API.
 
 ### Log Rotation
 

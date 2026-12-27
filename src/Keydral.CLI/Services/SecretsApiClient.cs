@@ -78,6 +78,42 @@ public class SecretListItemDto
 }
 
 /// <summary>
+/// DTO for a version of a secret. It has no value.
+/// </summary>
+public class SecretVersionDto
+{
+    [JsonPropertyName("versionNumber")]
+    public long VersionNumber { get; set; }
+
+    [JsonPropertyName("changeDescription")]
+    public string? ChangeDescription { get; set; }
+
+    [JsonPropertyName("createdAt")]
+    public DateTime CreatedAt { get; set; }
+
+    [JsonPropertyName("createdBy")]
+    public string? CreatedBy { get; set; }
+}
+
+/// <summary>
+/// DTO for the answer to a restore. It has no value.
+/// </summary>
+public class RestoredSecretDto
+{
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Number of the new version, which is now the current one.
+    /// </summary>
+    [JsonPropertyName("version")]
+    public long Version { get; set; }
+
+    [JsonPropertyName("updatedAt")]
+    public DateTime UpdatedAt { get; set; }
+}
+
+/// <summary>
 /// DTO for paginated response.
 /// </summary>
 public class PaginatedResponse<T>
@@ -147,6 +183,11 @@ public sealed class AuditSearchOptions
 /// </summary>
 public class SecretsApiClient
 {
+    /// <summary>
+    /// The largest page that the API returns. It silently lowers a larger page size.
+    /// </summary>
+    internal const int MaxPageSize = 200;
+
     private readonly string _apiUrl;
     private readonly HttpClient _httpClient;
 
@@ -174,19 +215,25 @@ public class SecretsApiClient
     /// List all accessible secrets, following every page.
     /// </summary>
     /// <exception cref="InvalidOperationException">A page could not be fetched.</exception>
-    public async Task<List<SecretListItemDto>> ListSecretsAsync()
+    public Task<List<SecretListItemDto>> ListSecretsAsync() =>
+        GetAllPagesAsync((pageNumber, pageSize) =>
+            GetPageAsync<SecretListItemDto>($"/api/secrets?pageNumber={pageNumber}&pageSize={pageSize}"));
+
+    /// <summary>
+    /// Get the items of every page. The function gets the page number and the page size.
+    /// </summary>
+    private static async Task<List<T>> GetAllPagesAsync<T>(Func<int, int, Task<PaginatedResponse<T>>> getPage)
     {
-        const int pageSize = 200;
-        var secrets = new List<SecretListItemDto>();
+        var items = new List<T>();
 
         for (var pageNumber = 1; ; pageNumber++)
         {
-            var page = await GetPageAsync<SecretListItemDto>($"/api/secrets?pageNumber={pageNumber}&pageSize={pageSize}");
-            secrets.AddRange(page.Items);
+            var page = await getPage(pageNumber, MaxPageSize);
+            items.AddRange(page.Items);
 
-            if (page.Items.Count == 0 || secrets.Count >= page.TotalCount)
+            if (page.Items.Count == 0 || items.Count >= page.TotalCount)
             {
-                return secrets;
+                return items;
             }
         }
     }
@@ -259,12 +306,30 @@ public class SecretsApiClient
     }
 
     /// <summary>
-    /// Get secret version history.
+    /// Get the version history of a secret, oldest version first, following every page. It is empty if the
+    /// secret does not exist.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">A page could not be fetched. The message tells the user why.</exception>
+    public Task<List<SecretVersionDto>> GetSecretVersionsAsync(string name) =>
+        GetAllPagesAsync((pageNumber, pageSize) => GetSecretVersionsPageAsync(name, pageNumber, pageSize));
+
+    /// <summary>
+    /// Get one page of the version history of a secret, oldest version first.
     /// </summary>
     /// <exception cref="InvalidOperationException">The request failed. The message tells the user why.</exception>
-    public Task<List<dynamic>> GetSecretVersionsAsync(string name) =>
-        SendAsync<List<dynamic>>(
-            HttpMethod.Get, new SecretRequest("read", name, IsChange: false), "/versions");
+    public Task<PaginatedResponse<SecretVersionDto>> GetSecretVersionsPageAsync(string name, int pageNumber, int pageSize) =>
+        SendAsync<PaginatedResponse<SecretVersionDto>>(
+            HttpMethod.Get,
+            new SecretRequest("read", name, IsChange: false),
+            $"/versions?pageNumber={pageNumber}&pageSize={pageSize}");
+
+    /// <summary>
+    /// Store the value of an earlier version as a new version.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The request failed. The message tells the user why.</exception>
+    public Task<RestoredSecretDto> RestoreSecretAsync(string name, int version) =>
+        SendAsync<RestoredSecretDto>(
+            HttpMethod.Post, new SecretRequest("restore", name, IsChange: true, version), $"/restore/{version}");
 
     private async Task<T> SendAsync<T>(
         HttpMethod method, SecretRequest secret, string subPath = "", HttpContent? content = null, string? value = null)

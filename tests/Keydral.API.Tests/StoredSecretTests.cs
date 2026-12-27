@@ -11,6 +11,7 @@ using Keydral.Storage.Repositories;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
@@ -279,7 +280,7 @@ public abstract class StoredSecretTests
         Assert.Equal(versions.Count, versions.Select(version => version.EncryptedValue).Distinct().Count());
         Assert.Equal(secret.EncryptedValue, versions[^1].EncryptedValue);
 
-        var items = JsonDocument.Parse(list).RootElement.EnumerateArray().ToList();
+        var items = JsonDocument.Parse(list).RootElement.GetProperty("items").EnumerateArray().ToList();
         Assert.Equal([1, 2, 3, 4, 5, 6], items.Select(item => item.GetProperty("versionNumber").GetInt32()));
         Assert.Equal(
             [null, null, null, "Restored from version 1", "Restored from version 2", null],
@@ -296,6 +297,51 @@ public abstract class StoredSecretTests
             Assert.DoesNotContain("plaintext", text);
             Assert.All(versions, version => Assert.DoesNotContain(version.EncryptedValue, text));
         }
+    }
+
+    public virtual async Task VersionsAreListedInPages()
+    {
+        await using var factory = await CreateFactoryAsync();
+        await VersionsAreListedInPagesAsync(factory);
+    }
+
+    protected static async Task VersionsAreListedInPagesAsync(DatabaseApiFactory factory)
+    {
+        using var client = CreateWriter(factory);
+        var name = await CreateAsync(client, NewValue("first"));
+        await CreateAsync(client, NewValue("other secret"));
+        for (var version = 2; version <= 5; version++)
+            await DatabaseApiFactory.SendAsync(client, "PUT", $"/api/secrets/{name}", new { value = NewValue($"{version}") });
+
+        foreach (var (query, pageNumber, pageSize, hasNextPage, versions) in new[]
+        {
+            ("", 1, 50, false, "1,2,3,4,5"),
+            ("?pageNumber=1&pageSize=2", 1, 2, true, "1,2"),
+            ("?pageNumber=2&pageSize=2", 2, 2, true, "3,4"),
+            ("?pageNumber=3&pageSize=2", 3, 2, false, "5"),
+            ("?pageNumber=4&pageSize=2", 4, 2, false, ""),
+            ("?pageNumber=0&pageSize=0", 1, 1, true, "1"),
+            ("?pageSize=1000", 1, 200, false, "1,2,3,4,5"),
+            ($"?pageNumber={int.MaxValue}&pageSize=200", int.MaxValue / 200, 200, false, "")
+        })
+        {
+            var (status, body) = await DatabaseApiFactory.SendAsync(client, "GET", $"/api/secrets/{name}/versions{query}");
+
+            Assert.Equal((query, HttpStatusCode.OK), (query, status));
+            var page = JsonDocument.Parse(body).RootElement;
+            Assert.Equal(
+                (query, pageNumber, pageSize, hasNextPage),
+                (query, page.GetProperty("pageNumber").GetInt32(), page.GetProperty("pageSize").GetInt32(), page.GetProperty("hasNextPage").GetBoolean()));
+            Assert.Equal((5, versions), DescribePage(body));
+        }
+    }
+
+    private static (int TotalCount, string Versions) DescribePage(string body)
+    {
+        var page = JsonDocument.Parse(body).RootElement;
+        return (
+            page.GetProperty("totalCount").GetInt32(),
+            string.Join(',', page.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("versionNumber").GetInt32())));
     }
 
     /// <summary>
@@ -423,7 +469,8 @@ public abstract class StoredSecretTests
         var (listed, list) = await DatabaseApiFactory.SendAsync(client, "GET", $"{path}/versions");
         var (restored, _) = await DatabaseApiFactory.SendAsync(client, "POST", $"{path}/restore/1");
 
-        Assert.Equal((HttpStatusCode.OK, "[]", HttpStatusCode.NotFound), (listed, list, restored));
+        Assert.Equal((HttpStatusCode.OK, HttpStatusCode.NotFound), (listed, restored));
+        Assert.Equal((0, ""), DescribePage(list));
         Assert.Equal([1, 2], (await GetVersionsAsync(factory, name)).Select(version => version.VersionNumber));
         Assert.True((await GetSecretAsync(factory, name)).IsDeleted);
     }
@@ -561,6 +608,9 @@ public class SqliteStoredSecretTests : StoredSecretTests
         base.EarlierVersionsCanBeListedAndRestored();
 
     [Fact]
+    public override Task VersionsAreListedInPages() => base.VersionsAreListedInPages();
+
+    [Fact]
     public override Task ValueStoredWithoutHistoryIsKeptWhenItIsReplaced() =>
         base.ValueStoredWithoutHistoryIsKeptWhenItIsReplaced();
 
@@ -612,9 +662,9 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
 
     protected override Task<DatabaseApiFactory> CreateFactoryAsync() => CreateFactoryAsync([]);
 
-    private static async Task<DatabaseApiFactory> CreateFactoryAsync(params CommandBarrier[] barriers)
+    private static async Task<DatabaseApiFactory> CreateFactoryAsync(params IInterceptor[] interceptors)
     {
-        var factory = new PostgreSqlApiFactory(barriers);
+        var factory = new PostgreSqlApiFactory(interceptors);
         await using var context = factory.CreateContext();
         await context.Database.MigrateAsync();
         context.Policies.Add(DatabaseApiFactory.NewWriterPolicy());
@@ -632,6 +682,26 @@ public class PostgreSqlStoredSecretTests : StoredSecretTests
     [PostgreSqlFact]
     public override Task EarlierVersionsCanBeListedAndRestored() =>
         base.EarlierVersionsCanBeListedAndRestored();
+
+    [PostgreSqlFact]
+    public override async Task VersionsAreListedInPages()
+    {
+        var commands = new CommandRecorder();
+        await using var factory = await CreateFactoryAsync(commands);
+
+        await VersionsAreListedInPagesAsync(factory);
+
+        // The pages are selected in the database, without the encrypted values.
+        var lists = commands.Texts.Where(text => text.Contains("ORDER BY") && text.Contains("\"SecretVersions\"")).ToList();
+        Assert.Equal(8, lists.Count);
+        Assert.All(lists, text =>
+        {
+            Assert.Contains("LIMIT", text);
+            Assert.Contains("OFFSET", text);
+            Assert.DoesNotContain("EncryptedValue", text);
+            Assert.DoesNotContain("EncryptedDataKey", text);
+        });
+    }
 
     [PostgreSqlFact]
     public override Task ValueStoredWithoutHistoryIsKeptWhenItIsReplaced() =>
