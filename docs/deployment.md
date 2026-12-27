@@ -765,7 +765,7 @@ pg_restore -h postgres.example.com -U <administrator> -d keydral_prod --exit-on-
 
 **Overlapping runs** wait for each other, so a second run does no harm. It logs `Waiting for another run to finish`.
 
-**Permissions:** every run gives the user in `Database__ApiUser` the permissions it needs on each table, also on new ones, and removes others that it was given on them. The user can only read and add entries in `"AuditLogs"` and `"EncryptionKeys"`, and can't delete rows in any table. It has no access to the migration history. Use another user to archive audit entries.
+**Permissions:** every run gives the user in `Database__ApiUser` the permissions it needs on each table, also on new ones, and removes others that it was given on them. The user can only read and add entries in `"AuditLogs"`, `"EncryptionKeys"` and `"SecretVersions"`, and can't delete rows in any table. It has no access to the migration history. Use another user to archive audit entries.
 
 **From one database user to two:** `keydral_user` must own the database and its tables. If another user owns the database, run `ALTER DATABASE keydral_prod OWNER TO keydral_user` as an administrator first. If the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, update the Compose file as shown above, and run:
 
@@ -1109,7 +1109,7 @@ export KEYCLOAK_URL=http://localhost:8080
 export KEYCLOAK_REALM=keydral
 export KEYCLOAK_CLIENT_ID=keydral-api
 export KEYCLOAK_CLIENT_SECRET=<from-step-2>
-export DATABASE_CONNECTION_STRING="Server=localhost;Port=5432;Database=keydral;User Id=keydral;Password=keydral_dev_password;"
+export Database__ConnectionString="Server=localhost;Port=5432;Database=keydral;User Id=keydral;Password=keydral_dev_password;"
 
 dotnet run
 ```

@@ -209,6 +209,7 @@ internal sealed class RateLimitingTestFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.UseSetting("Database:ConnectionString", KeydralApiFactory.UnusedConnection);
 
         builder.ConfigureServices(services =>
         {
@@ -285,6 +286,7 @@ internal sealed class RateLimitingWhitelistTestFactory : WebApplicationFactory<P
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.UseSetting("Database:ConnectionString", KeydralApiFactory.UnusedConnection);
         builder.UseSetting("RateLimiting:PerIp:PermitLimit", "3");
         builder.UseSetting("RateLimiting:WhitelistedIPs:0", "unknown");
 

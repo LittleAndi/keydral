@@ -25,7 +25,8 @@ internal static class MigrateCommand
     private static readonly Dictionary<string, string> Permissions = new()
     {
         ["AuditLogs"] = "SELECT, INSERT",
-        ["EncryptionKeys"] = "SELECT, INSERT"
+        ["EncryptionKeys"] = "SELECT, INSERT",
+        ["SecretVersions"] = "SELECT, INSERT"
     };
 
     // Owners of a table, and members of the role that owns it, can always change it.
@@ -46,6 +47,12 @@ internal static class MigrateCommand
     /// <returns>The exit code: 0 when the database is up to date, otherwise 1.</returns>
     public static async Task<int> RunAsync(string? connectionString, string? apiUser, Serilog.ILogger logger)
     {
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            logger.Error("The migration failed. {Reason}", DatabaseConnection.Missing);
+            return 1;
+        }
+
         NpgsqlConnectionStringBuilder target;
         try
         {

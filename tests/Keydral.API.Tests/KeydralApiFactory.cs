@@ -26,6 +26,11 @@ namespace Keydral.API.Tests;
 /// </summary>
 public class KeydralApiFactory : WebApplicationFactory<Program>
 {
+    /// <summary>
+    /// The API doesn't start without a connection string. Tests replace the repositories or the database.
+    /// </summary>
+    public const string UnusedConnection = "Host=unused.invalid";
+
     public Mock<ISecretRepository> MockSecretRepository { get; } = new();
     public Mock<IPolicyRepository> MockPolicyRepository { get; } = new();
     public Mock<IAuditLogRepository> MockAuditLogRepository { get; } = new();
@@ -52,6 +57,7 @@ public class KeydralApiFactory : WebApplicationFactory<Program>
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
+        builder.UseSetting("Database:ConnectionString", UnusedConnection);
 
         builder.ConfigureServices(services =>
         {
