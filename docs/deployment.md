@@ -431,6 +431,7 @@ Copy [create-api-user.sql](../scripts/create-api-user.sql) to `scripts/` next to
 DATABASE_PASSWORD=$(openssl rand -hex 32)
 API_DATABASE_PASSWORD=$(openssl rand -hex 32)
 EOF
+chmod 600 .env # if the file already existed
 
 # The API writes its log files here
 mkdir -p logs
@@ -446,7 +447,7 @@ docker-compose -f docker-compose.prod.yml logs migrate
 
 The last line from `migrate` is `The database is up to date`. If it fails, `up` reports that the service didn't complete successfully, and the API doesn't start.
 
-The health check doesn't test the master key. Create the [first user and policy](SETUP.md#first-user-roles-and-policies), and then store and read a test secret. If that returns `500`, look for `master key` in `docker-compose -f docker-compose.prod.yml logs api`.
+The health check doesn't test the master key. Create the [first user and policy](SETUP.md#first-user-roles-and-policies), and then store and read a test secret. If storing it returns `400` with `Failed to create secret`, or reading it returns `500`, look for the reason with `docker-compose -f docker-compose.prod.yml logs api | grep -i "master key"`.
 
 ---
 
@@ -485,7 +486,7 @@ spec:
 ```bash
 # Generate self-signed cert (or use Let's Encrypt)
 mkdir -p certs
-openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
   -subj "/CN=keydral.example.com" \
   -addext "subjectAltName=DNS:keydral.example.com" \
   -keyout certs/keydral.key \
@@ -495,6 +496,8 @@ openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
 sudo chown 1654:1654 certs/keydral.key
 sudo chmod 600 certs/keydral.key
 ```
+
+When you replace the certificate, also one from Let's Encrypt, set the owner and permissions of the new key in the same way. Then restart the API with `docker-compose -f docker-compose.prod.yml restart api`.
 
 ### Master Key Protection
 
@@ -534,8 +537,13 @@ sudo cat keys/masterkey
 To use an existing key instead, for example on a new server, replace the second command with this one, which doesn't overwrite a key either:
 
 ```bash
-sudo test ! -e keys/masterkey && sudo install -m 600 -o 1654 -g 1654 <key file> keys/masterkey
+if sudo test -e keys/masterkey; then echo "keys/masterkey already exists. Nothing was changed"
+else sudo install -m 600 -o 1654 -g 1654 <key file> keys/masterkey; fi
 ```
+
+Then delete `<key file>` from the server, when you have a backup of it elsewhere.
+
+If `keys/masterkey` is the wrong key, for example a new one on a server where you restore a backup, first back it up and move it away with `sudo mv keys/masterkey keys/masterkey.old`. Secrets that were stored with it can't be read with the other key. The API loads the key after `docker-compose -f docker-compose.prod.yml restart api`.
 
 ### Network Security
 
@@ -629,7 +637,7 @@ chmod 700 /backups/keydral
 find /backups/keydral -type f -exec chmod 600 {} +
 ```
 
-Do the same with backups in other places, such as those from earlier upgrades.
+Backups from earlier upgrades are in the directory where you ran the upgrade. With Docker Compose, other users must be able to read some files there, so restrict only the backups: `chmod 600 keydral-*.dump`.
 
 The database backup doesn't contain the master key. [Back up the key](#master-key-protection) separately, not in the same place.
 
@@ -638,12 +646,12 @@ To restore a backup, see [Recovery Procedures](#recovery-procedures).
 **AWS RDS Automated Backups:**
 
 ```bash
-# Changes the existing server
+# Changes the existing server. Backups can't be turned on without a short outage, if they were off (0 days):
+# that change waits for the maintenance window, unless you add --apply-immediately
 aws rds modify-db-instance \
   --db-instance-identifier keydral-prod \
   --backup-retention-period 30 \
-  --cloudwatch-logs-export-configuration '{"EnableLogTypes":["postgresql"]}' \
-  --apply-immediately
+  --cloudwatch-logs-export-configuration '{"EnableLogTypes":["postgresql"]}'
 ```
 
 ---
@@ -755,7 +763,7 @@ pg_restore -h postgres.example.com -U <administrator> -d keydral_prod --exit-on-
 
 **Permissions:** every run gives the user in `Database__ApiUser` the permissions it needs on each table, also on new ones, and removes others that it was given on them. The user can only read and add entries in `"AuditLogs"`, `"EncryptionKeys"` and `"SecretVersions"`, and can't delete rows in any table. It has no access to the migration history. Use another user to archive audit entries.
 
-**From one database user to two:** `keydral_user` must own the database and its tables. If another user owns the database, run `ALTER DATABASE keydral_prod OWNER TO keydral_user` as an administrator first. If the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, update the Compose file as shown above, follow [Master Key Protection](#master-key-protection), and run:
+**From one database user to two:** `keydral_user` must own the database and its tables. If another user owns the database, run `ALTER DATABASE keydral_prod OWNER TO keydral_user` as an administrator first. If the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, make sure that only you can read that file (`chmod 600 .env`), update the Compose file as shown above, follow [Master Key Protection](#master-key-protection), and run:
 
 ```bash
 docker-compose -f docker-compose.prod.yml up -d --wait postgres
@@ -901,7 +909,7 @@ For a deleted secret, delete its row in `"Secrets"` instead. That also deletes a
       {
         "Name": "File",
         "Args": {
-          "path": "/var/log/keydral/keydral-.txt",
+          "path": "logs/keydral-.txt",
           "rollingInterval": "Day",
           "retainedFileCountLimit": 30,
           "fileSizeLimitBytes": 104857600
@@ -1010,8 +1018,9 @@ if (!_cache.TryGetValue(cacheKey, out var secrets)) {
 `migrate` creates indexes on the names and creation times of secrets, and on the user and time of audit entries. Table and column names need quotes. Run these statements as `keydral_user`:
 
 ```sql
--- For a large audit log that is often searched by user, sorted by time. Entries can't be saved while it is created
-CREATE INDEX idx_audit_logs_actor_timestamp ON "AuditLogs" ("Actor", "Timestamp" DESC);
+-- For a large audit log that is often searched by user, sorted by time. With CONCURRENTLY, the API can save entries
+-- meanwhile. If it fails, drop the index before you try again
+CREATE INDEX CONCURRENTLY idx_audit_logs_actor_timestamp ON "AuditLogs" ("Actor", "Timestamp" DESC);
 
 -- Monitor query plans
 EXPLAIN ANALYZE SELECT * FROM "Secrets" WHERE "CreatedAt" > '2026-01-01';
