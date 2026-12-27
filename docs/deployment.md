@@ -531,7 +531,11 @@ sudo sh -c 'umask 077; set -C; openssl rand -base64 32 > keys/masterkey && chown
 sudo cat keys/masterkey
 ```
 
-To use an existing key instead, for example on a new server, replace the second command with `sudo install -m 600 -o 1654 -g 1654 <key file> keys/masterkey`.
+To use an existing key instead, for example on a new server, replace the second command with this one, which doesn't overwrite a key either:
+
+```bash
+sudo test ! -e keys/masterkey && sudo install -m 600 -o 1654 -g 1654 <key file> keys/masterkey
+```
 
 ### Network Security
 
@@ -704,15 +708,15 @@ A new version can need changes to the database. The command `migrate` in the new
 
 Read the `Upgrading` sections below first. Then stop the API, back up, migrate, and start the new version. Changes made after the backup would be lost if you have to restore it, which is why the API is stopped first.
 
-**Docker Compose:** set the new version for both `api` and `migrate` in `docker-compose.prod.yml`.
+**Docker Compose:** set the new version for both `api` and `migrate` in `docker-compose.prod.yml`. If you also take over other changes from the Compose file above, first create the master key and change the owners of the files that the API uses: see [Master Key Protection](#master-key-protection).
 
 ```bash
 # Back up, read the whole file to check it, run migrate, and start the API. Each step needs the one before it
 BACKUP=keydral-$(date +%Y%m%d-%H%M%S).dump
 docker-compose -f docker-compose.prod.yml pull api migrate \
   && docker-compose -f docker-compose.prod.yml stop api \
-  && docker-compose -f docker-compose.prod.yml exec -T postgres \
-    pg_dump -U keydral_user -Fc keydral_prod > "$BACKUP" \
+  && (umask 077; docker-compose -f docker-compose.prod.yml exec -T postgres \
+    pg_dump -U keydral_user -Fc keydral_prod > "$BACKUP") \
   && docker-compose -f docker-compose.prod.yml exec -T postgres \
     pg_restore -f /dev/null < "$BACKUP" \
   && docker-compose -f docker-compose.prod.yml up -d
@@ -729,7 +733,7 @@ kubectl wait --for=delete pod -l app=keydral -n keydral --timeout=2m
 
 # Back up, read the whole file to check it, migrate, and deploy. Each step needs the one before it
 BACKUP=keydral-$(date +%Y%m%d-%H%M%S).dump
-pg_dump -h postgres.example.com -U keydral_user -Fc keydral_prod > "$BACKUP" \
+(umask 077; pg_dump -h postgres.example.com -U keydral_user -Fc keydral_prod > "$BACKUP") \
   && pg_restore -f /dev/null "$BACKUP" \
   && kubectl apply -f keydral-migrate.yaml \
   && kubectl wait --for=condition=complete --timeout=15m -n keydral job/keydral-migrate-1-1-0 \
@@ -751,7 +755,7 @@ pg_restore -h postgres.example.com -U <administrator> -d keydral_prod --exit-on-
 
 **Permissions:** every run gives the user in `Database__ApiUser` the permissions it needs on each table, also on new ones, and removes others that it was given on them. The user can only read and add entries in `"AuditLogs"`, `"EncryptionKeys"` and `"SecretVersions"`, and can't delete rows in any table. It has no access to the migration history. Use another user to archive audit entries.
 
-**From one database user to two:** `keydral_user` must own the database and its tables. If another user owns the database, run `ALTER DATABASE keydral_prod OWNER TO keydral_user` as an administrator first. If the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, update the Compose file as shown above, and run:
+**From one database user to two:** `keydral_user` must own the database and its tables. If another user owns the database, run `ALTER DATABASE keydral_prod OWNER TO keydral_user` as an administrator first. If the API still uses `keydral_user`, create `keydral_api` once, as part of the upgrade and before you run `migrate`. On Kubernetes, follow step 4 of the installation, but don't create `keydral_user` or the database. Before you start the API again, change its `Database__ConnectionString` to `keydral_api`, or it keeps using `keydral_user`. With Docker Compose, add `API_DATABASE_PASSWORD` to `.env`, update the Compose file as shown above, follow [Master Key Protection](#master-key-protection), and run:
 
 ```bash
 docker-compose -f docker-compose.prod.yml up -d --wait postgres
