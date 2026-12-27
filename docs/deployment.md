@@ -73,7 +73,7 @@ metadata:
   labels:
     app: keydral
 spec:
-  replicas: 3 # remove this line if you use an autoscaler, see "Horizontal Scaling"
+  replicas: 3 # with an autoscaler, remove this line before the first "kubectl apply"
   selector:
     matchLabels:
       app: keydral
@@ -599,9 +599,11 @@ find "$BACKUP_DIR" -name "keydral_*.dump" -mtime +30 -delete
 aws s3 cp "$BACKUP" s3://keydral-backups/
 ```
 
-With Docker Compose, the database can't be reached from outside. Run the script in the directory of the Compose file, and replace the two database commands:
+With Docker Compose, the database can't be reached from outside. Replace the two database commands in the script:
 
 ```bash
+cd /opt/keydral # the directory of the Compose file
+export PATH="$PATH:/usr/local/bin" # cron doesn't look for docker-compose there
 docker-compose -f docker-compose.prod.yml exec -T postgres \
   pg_dump -U keydral_user -Fc keydral_prod > "$BACKUP"
 docker-compose -f docker-compose.prod.yml exec -T postgres \
@@ -659,7 +661,7 @@ spec:
 
 ### Horizontal Scaling
 
-Keydral API is stateless and can scale horizontally:
+Keydral API is stateless and can scale horizontally. The autoscaler and `replicas` in `keydral.yaml` must not be used together. If you have already applied the file with `replicas`, first remove the line with `kubectl apply edit-last-applied deployment/keydral -n keydral`, and then from the file. Otherwise the next `kubectl apply` scales the API down to one pod.
 
 ```bash
 # Kubernetes HPA
@@ -696,7 +698,7 @@ CREATE INDEX idx_audit_logs_timestamp ON AuditLogs(Timestamp DESC);
 
 ### Zero-Downtime Deployments
 
-Only for versions without new database migrations. For other versions, follow [Database Migrations](#database-migrations).
+Only for versions without new database migrations. For other versions, follow [Database Migrations](#database-migrations). Set the new version in `keydral.yaml` too, or the next `kubectl apply` brings the old version back.
 
 ```bash
 # Kubernetes rolling update
@@ -947,49 +949,43 @@ On a new server, create the users and the database first: see [step 4](#step-4-c
 Kubernetes:
 
 ```bash
-BACKUP=keydral_20260115_020000.dump
-
-# Check the file before anything is deleted
-pg_restore -f /dev/null "$BACKUP"
-
 # Stop the API. Continue when all pods are gone
 kubectl scale deployment/keydral --replicas=0 -n keydral
 kubectl wait --for=delete pod -l app=keydral -n keydral --timeout=2m
 
-# Replace the database
-dropdb -h postgres.example.com -U "<administrator>" --force keydral_prod
-createdb -h postgres.example.com -U "<administrator>" -O keydral_user keydral_prod
-pg_restore -h postgres.example.com -U "<administrator>" -d keydral_prod --exit-on-error "$BACKUP"
-
-# Verify, and start the API
-psql -h postgres.example.com -U keydral_user -d keydral_prod -c 'SELECT COUNT(*) FROM "Secrets"'
-kubectl scale deployment/keydral --replicas=3 -n keydral
+# Check the backup, replace the database, count the secrets, and start the API. Each step needs the one before it
+BACKUP=keydral_20260115_020000.dump
+pg_restore -f /dev/null "$BACKUP" \
+  && dropdb -h postgres.example.com -U "<administrator>" --force keydral_prod \
+  && createdb -h postgres.example.com -U "<administrator>" -O keydral_user keydral_prod \
+  && pg_restore -h postgres.example.com -U "<administrator>" -d keydral_prod --exit-on-error "$BACKUP" \
+  && psql -h postgres.example.com -U keydral_user -d keydral_prod -c 'SELECT COUNT(*) FROM "Secrets"' \
+  && kubectl scale deployment/keydral --replicas=3 -n keydral
 ```
 
-If the backup is from an earlier version of Keydral, run `migrate` before you start the API: delete the Job, and apply `keydral-migrate.yaml` again as in step 4.
+If the backup is from an earlier version of Keydral, leave out the last command. Delete the migration Job, run `keydral-migrate.yaml` again as in step 4, and then start the API.
 
 Docker Compose, where `up` also runs `migrate`:
 
 ```bash
+# Check the backup, stop the API, replace the database, count the secrets, and start the API.
+# Each step needs the one before it
 BACKUP=keydral_20260115_020000.dump
-
-# Check the file before anything is deleted
-docker-compose -f docker-compose.prod.yml exec -T postgres pg_restore -f /dev/null < "$BACKUP"
-
-# Stop the API and replace the database
-docker-compose -f docker-compose.prod.yml stop api
-docker-compose -f docker-compose.prod.yml exec -T postgres dropdb -U keydral_user --force keydral_prod
-docker-compose -f docker-compose.prod.yml exec -T postgres createdb -U keydral_user keydral_prod
 docker-compose -f docker-compose.prod.yml exec -T postgres \
-  pg_restore -U keydral_user -d keydral_prod --exit-on-error < "$BACKUP"
-
-# Verify, and start the API
-docker-compose -f docker-compose.prod.yml exec -T postgres \
-  psql -U keydral_user -d keydral_prod -c 'SELECT COUNT(*) FROM "Secrets"'
-docker-compose -f docker-compose.prod.yml up -d
+    pg_restore -f /dev/null < "$BACKUP" \
+  && docker-compose -f docker-compose.prod.yml stop api \
+  && docker-compose -f docker-compose.prod.yml exec -T postgres \
+    dropdb -U keydral_user --force keydral_prod \
+  && docker-compose -f docker-compose.prod.yml exec -T postgres \
+    createdb -U keydral_user keydral_prod \
+  && docker-compose -f docker-compose.prod.yml exec -T postgres \
+    pg_restore -U keydral_user -d keydral_prod --exit-on-error < "$BACKUP" \
+  && docker-compose -f docker-compose.prod.yml exec -T postgres \
+    psql -U keydral_user -d keydral_prod -c 'SELECT COUNT(*) FROM "Secrets"' \
+  && docker-compose -f docker-compose.prod.yml up -d
 ```
 
-If a command fails, correct the cause before you run the next one.
+If a step fails, the API stays stopped. Correct the cause and run the commands again. If the database has already been deleted, leave out `dropdb`.
 
 ---
 
