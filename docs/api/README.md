@@ -18,7 +18,7 @@ All API endpoints (except `/health`) require OAuth 2.0 Bearer token authenticati
 
 ```bash
 curl -H "Authorization: Bearer <token>" \
-  http://localhost:5001/api/secrets
+  https://localhost:5001/api/secrets
 ```
 
 The API accepts only access tokens for a user that were issued by the configured realm (`Keycloak:Url` and `Keycloak:Realm`), have the audience `keydral-api`, and are signed with a public-key algorithm (RSA or ECDSA). ID tokens, refresh tokens and tokens without `sub` or `preferred_username` are rejected with `401`.
@@ -32,8 +32,7 @@ keydral secret list # Uses cached token
 
 ### API Base URL
 
-- **Development**: `http://localhost:5001`
-- **Production**: `https://keydral.your-domain.com`
+- **Development**: `https://localhost:5001` or `http://localhost:5186` (launch profile)- **Production**: `https://keydral.your-domain.com`
 
 ---
 
@@ -49,7 +48,7 @@ keydral secret list # Uses cached token
 **Example:**
 
 ```bash
-curl http://localhost:5001/health
+curl https://localhost:5001/health
 ```
 
 **Response:**
@@ -119,7 +118,7 @@ Search secret metadata with full-text matching across **name**, **description**,
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:5001/api/secrets/search?q=postgres&tags=production"
+  "https://localhost:5001/api/secrets/search?q=postgres&tags=production"
 
 keydral secret search postgres --tag production --tag backend
 ```
@@ -555,7 +554,7 @@ Search audit logs with full-text matching plus advanced filters.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:5001/api/audit-logs/search?action=CREATE&result=SUCCESS&resource-type=Secret"
+  "https://localhost:5001/api/audit-logs/search?action=CREATE&result=SUCCESS&resource-type=Secret"
 
 keydral audit search --action CREATE --result SUCCESS --resource-type Secret
 ```
@@ -591,7 +590,7 @@ Search secrets and audit logs together with a lightweight AND-based query DSL.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:5001/api/search?q=name:%22*password%22%20AND%20tags:production%20AND%20action:CREATE"
+  "https://localhost:5001/api/search?q=name:%22*password%22%20AND%20tags:production%20AND%20action:CREATE"
 ```
 
 The response contains paginated `secrets` and `auditLogs` sections. A query that only uses fields of one side leaves the other empty.
@@ -843,12 +842,11 @@ Use `pageNumber` and `pageSize` to navigate results. `pageSize` is capped at 200
 
 ---
 
-## Swagger/OpenAPI
+## Scalar/OpenAPI
 
-Interactive API documentation available at:
+Interactive API documentation is served in the Development environment only:
 
-- **Development**: `http://localhost:5001/swagger`
-- **Production**: `https://keydral.your-domain.com/swagger`
+- **Development**: `https://localhost:5001/scalar/v1` (OpenAPI document at `https://localhost:5001/openapi/v1.json`)
 
 ---
 
@@ -860,14 +858,14 @@ Interactive API documentation available at:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:5001/api/secrets
+  https://localhost:5001/api/secrets
 ```
 
 **Get secret:**
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  http://localhost:5001/api/secrets/db-password
+  https://localhost:5001/api/secrets/db-password
 ```
 
 **Create or update a secret:**
@@ -877,21 +875,21 @@ curl -X PUT \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"value":"secret123","description":"My secret"}' \
-  http://localhost:5001/api/secrets/my-secret
+  https://localhost:5001/api/secrets/my-secret
 ```
 
 **Search secrets:**
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:5001/api/secrets/search?q=postgres&tags=production"
+  "https://localhost:5001/api/secrets/search?q=postgres&tags=production"
 ```
 
 **Search audit logs:**
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:5001/api/audit-logs/search?action=CREATE&result=SUCCESS"
+  "https://localhost:5001/api/audit-logs/search?action=CREATE&result=SUCCESS"
 ```
 
 ### JavaScript/Node.js
@@ -899,7 +897,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 ```javascript
 const token = process.env.KEYDRAL_TOKEN;
 
-const response = await fetch("http://localhost:5001/api/secrets", {
+const response = await fetch("https://localhost:5001/api/secrets", {
   headers: {
     Authorization: `Bearer ${token}`,
   },
@@ -918,7 +916,7 @@ token = os.environ['KEYDRAL_TOKEN']
 headers = {'Authorization': f'Bearer {token}'}
 
 response = requests.get(
-  'http://localhost:5001/api/secrets',
+  'https://localhost:5001/api/secrets',
   headers=headers
 )
 
