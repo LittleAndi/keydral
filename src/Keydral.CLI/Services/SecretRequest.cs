@@ -10,7 +10,8 @@ namespace Keydral.CLI.Services;
 /// <param name="Action">What the request does with the secret, for example "read"</param>
 /// <param name="Name">Name of the secret</param>
 /// <param name="IsChange">Whether the request changes the secret</param>
-internal sealed record SecretRequest(string Action, string Name, bool IsChange)
+/// <param name="Version">Number of the version that the request is about, if it is about one</param>
+internal sealed record SecretRequest(string Action, string Name, bool IsChange, int? Version = null)
 {
     private const int MaxReasonLength = 300;
 
@@ -24,6 +25,11 @@ internal sealed record SecretRequest(string Action, string Name, bool IsChange)
         var status = (int)response.StatusCode;
         switch (response.StatusCode)
         {
+            case HttpStatusCode.NotFound when Version is not null:
+                // Only the API knows which of the two is missing.
+                var missing = await ReadReasonAsync(response, confidential)
+                    ?? "Secret not found, or it has no such version.";
+                return $"Could not {Action} version {Version} of the secret {Name}: {missing}";
             case HttpStatusCode.NotFound:
                 return $"Secret not found: {Name}";
             case HttpStatusCode.Unauthorized:

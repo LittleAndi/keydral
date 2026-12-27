@@ -6,7 +6,7 @@ using System.Globalization;
 namespace Keydral.CLI.Commands;
 
 /// <summary>
-/// Command for secret operations (get, set, delete, list).
+/// Command for secret operations (get, set, delete, list, search, versions, restore).
 /// </summary>
 public class SecretCommand
 {
@@ -55,6 +55,10 @@ public class SecretCommand
                 case "search":
                     await SearchSecretsAsync(client);
                     return 0;
+                case "versions":
+                    return await ListVersionsAsync(client);
+                case "restore":
+                    return await RestoreSecretAsync(client);
                 default:
                     _console.MarkupLine($"[bold red]✗ Unknown operation:[/] {ConsoleText.Escape(_operation)}");
                     return 1;
@@ -277,6 +281,67 @@ public class SecretCommand
         }
 
         _console.Write(table);
+    }
+
+    private async Task<int> ListVersionsAsync(SecretsApiClient client)
+    {
+        var asJson = _args.Length == 2 && _args[1] == "--json";
+        if (_args.Length != 1 && !asJson)
+        {
+            _console.MarkupLine("[yellow]Usage:[/] keydral secret versions <name> [[--json]]");
+            return 1;
+        }
+
+        var name = _args[0];
+        var versions = await client.GetSecretVersionsAsync(name);
+
+        if (asJson)
+        {
+            // The serializer escapes control characters. A markup line would break long lines.
+            _console.Profile.Out.Writer.WriteLine(System.Text.Json.JsonSerializer.Serialize(
+                versions, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
+
+        if (versions.Count == 0)
+        {
+            // The API gives the same answer in both cases.
+            _console.MarkupLine($"[dim]No versions found. The secret {ConsoleText.Escape(name)} does not exist or has no version history.[/]");
+            return 0;
+        }
+
+        var table = new Table();
+        table.AddColumn("[cyan]Version[/]");
+        table.AddColumn("[cyan]Created At[/]");
+        table.AddColumn("[cyan]Created By[/]");
+        table.AddColumn("[cyan]Change[/]");
+
+        foreach (var version in versions)
+        {
+            table.AddRow(
+                version.VersionNumber.ToString(),
+                version.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss"),
+                ConsoleText.Escape(version.CreatedBy ?? "-"),
+                ConsoleText.Escape(version.ChangeDescription ?? "-"));
+        }
+
+        _console.Write(table);
+        return 0;
+    }
+
+    private async Task<int> RestoreSecretAsync(SecretsApiClient client)
+    {
+        if (_args.Length != 2)
+        {
+            _console.MarkupLine("[yellow]Usage:[/] keydral secret restore <name> <version>");
+            return 1;
+        }
+
+        var version = ParsePositiveInt(_args[1], "The version");
+        var result = await client.RestoreSecretAsync(_args[0], version);
+        _console.MarkupLine(
+            $"[bold green]✓ Version {version} restored:[/] {ConsoleText.Escape(result.Name)} (now v{result.Version})");
+        return 0;
     }
 
     private static string ReadRequiredValue(string[] args, ref int index, string optionName)

@@ -39,6 +39,8 @@ try
                 AnsiConsole.MarkupLine("  [green]set <name> <value>[/]     Create or update secret");
                 AnsiConsole.MarkupLine("  [green]delete <name>[/]           Delete secret");
                 AnsiConsole.MarkupLine("  [green]search [[query]][/]          Search secrets");
+                AnsiConsole.MarkupLine("  [green]versions <name>[/]         List the versions of a secret, without values");
+                AnsiConsole.MarkupLine("  [green]restore <name> <version>[/] Make the value of an earlier version current again");
                 Environment.Exit(0);
             }
             var secretCmd = new SecretCommand(configManager, commandArgs[0], commandArgs.Skip(1).ToArray());
@@ -106,6 +108,9 @@ void ShowHelp()
     Console.WriteLine("  keydral secret set <name> <value>   Create or update secret");
     Console.WriteLine("  keydral secret delete <name>         Delete secret");
     Console.WriteLine("  keydral secret search [query]        Search secrets");
+    Console.WriteLine("  keydral secret versions <name>       List the versions of a secret, without values");
+    Console.WriteLine("  keydral secret restore <name> <version>");
+    Console.WriteLine("                                       Make the value of an earlier version current again");
     Console.WriteLine("");
     Console.WriteLine("Audit Operations:");
     Console.WriteLine("  keydral audit search [query]         Search audit logs");

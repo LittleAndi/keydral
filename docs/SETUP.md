@@ -482,6 +482,12 @@ keydral secret get db-password
 # Create or update secret
 keydral secret set api-key "my-secret-value"
 
+# List the versions of a secret, without values
+keydral secret versions api-key
+
+# Make the value of version 1 current again, as a new version
+keydral secret restore api-key 1
+
 # Log out
 keydral logout
 ```
