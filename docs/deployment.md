@@ -377,10 +377,10 @@ The API doesn't change the database schema outside Development. The same image d
    kubectl get pods,svc,ingress -n keydral
    ```
 
-5. Check the connection to the database. The health checks don't test it, so pods can be ready without one. This command shows nothing when the API can connect:
+5. The health checks test neither the database nor the master key, so pods can be ready when the API can't use them. Create the [first user and policy](SETUP.md#first-user-roles-and-policies), and then store and read a test secret. If that fails, look for the reason in the log:
 
    ```bash
-   kubectl logs -n keydral -l app=keydral --tail=-1 | grep "error occurred using the connection to database"
+   kubectl logs -n keydral -l app=keydral --tail=-1 | grep -iE "connection to database|SSL handshake|master key"
    ```
 
 ---
@@ -654,6 +654,8 @@ spec:
 
 **Automated Daily Backups:**
 
+For a server outside Docker Compose, the script needs the certificates from [step 3](#step-3-configure-postgresql) of the installation. Copy them to a fixed place first: `sudo install -D -m 644 global-bundle.pem /etc/keydral/global-bundle.pem`.
+
 ```bash
 #!/bin/bash
 # backup.sh - Run via cron daily. pg_dump reads the password of keydral_user from ~/.pgpass
@@ -664,7 +666,7 @@ umask 077 # only the user that runs the script can read the backups
 PGHOST=postgres.example.com
 PGUSER=keydral_user
 PGDATABASE=keydral_prod
-export PGSSLMODE=verify-full PGSSLROOTCERT=/etc/keydral/global-bundle.pem # the file from step 3 of the installation
+export PGSSLMODE=verify-full PGSSLROOTCERT=/etc/keydral/global-bundle.pem
 BACKUP_DIR=/backups/keydral
 DATE=$(date +%Y%m%d_%H%M%S)
 
@@ -839,15 +841,32 @@ docker-compose -f docker-compose.prod.yml exec postgres \
 
 ### Database Certificate Authorities
 
-If the database server gets a certificate from an authority that `global-bundle.pem` doesn't contain, download the file again as in [step 3](#step-3-configure-postgresql) before the server starts to use it. Replace the file for the backups too, and then update the ConfigMap and restart the API:
+Before the database server gets a certificate from an authority that `global-bundle.pem` doesn't contain, update the file. For RDS, download it again as in [step 3](#step-3-configure-postgresql). For your own certificate authority, add the new certificate to the file, and keep the old one until the server has changed. Replace the copy for the backups too, and then update the ConfigMap and restart the API:
 
 ```bash
 kubectl create configmap keydral-db-ca -n keydral --from-file=global-bundle.pem --dry-run=client -o yaml \
-  | kubectl replace -f -
-kubectl rollout restart deployment/keydral -n keydral
+  | kubectl replace -f - \
+  && kubectl rollout restart deployment/keydral -n keydral
 ```
 
-If your manifests are from an earlier version of this guide, first create the ConfigMap as in [step 4](#step-4-create-the-tables). Then add the volume `db-ca` and its mount to both files, and `Root Certificate` to both connection strings.
+**If your manifests are from an earlier version of this guide,** make this change on its own, before you upgrade to a new version:
+
+1. Add the volume `db-ca` and its mount to `keydral.yaml` and `keydral-migrate.yaml`. Keep the image version that is running now.
+2. Write `migrate.env` and `api.env` again as in [step 4](#step-4-create-the-tables) and [step 5](#step-5-deploy), with the same passwords and with `Root Certificate`.
+3. Create the ConfigMap, replace the secrets, and start the API with the new settings:
+
+   ```bash
+   kubectl create configmap keydral-db-ca -n keydral --from-file=global-bundle.pem \
+     && kubectl create secret generic keydral-migrate -n keydral --from-env-file=migrate.env --dry-run=client -o yaml \
+       | kubectl replace -f - \
+     && kubectl create secret generic keydral-api -n keydral --from-env-file=api.env --dry-run=client -o yaml \
+       | kubectl replace -f - \
+     && rm migrate.env api.env \
+     && kubectl apply -f keydral.yaml \
+     && kubectl rollout status deployment/keydral -n keydral --timeout=5m
+   ```
+
+4. Store and read a test secret, as in [step 5](#step-5-deploy). The next upgrade runs `migrate` with the new settings.
 
 ### Upgrading: Policy Evaluation
 
